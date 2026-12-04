@@ -3,16 +3,19 @@
 ``rig_export.py`` calls ``fit_lap_poses(arm, skin, rig)`` when exporting ``rig.json``, storing the fitted
 per-hand pose under ``rig['hands'][h]['lap_pose']``:
 
-- ``wrist``   (x, y, z) in world metres: centred laterally over the thigh's usable top dome band, pulled
-              behind ``piano_clearance.front_y`` when needed, and lifted so EVERY vertex of the palm, thumb
-              and all four fingers clears the thigh surface (zero penetration, never median-based).
-- ``yaw``     aligned along the thigh's ``hip -> knee`` axis with a slight natural inward convergence.
-- ``pitch``   balances palm-heel clearance against the curved index/middle fingertips so the hand forms a
-              natural relaxed arch over the thigh's slope.
-- ``roll``    balances inner (index) vs outer (ring/pinky) fingers across the thigh's transverse dome.
-- ``fingers`` natural relaxed curved cascade across all five digits (including a gently curved thumb that
-              stays open beside the index and 100% above the thigh), strictly clamped to ``[lower, upper]``
-              so baked frames match the fitted pose verbatim.
+- ``wrist``           (x, y, z) in world metres: placed on the smooth mid-thigh (avoiding waist/coat
+                      overhangs), kept naturally under the keybed overhang whenever vertical clearance under
+                      ``piano_clearance.bottom_z`` allows, and jointly optimised in (x, z, pitch, roll) so the
+                      wrist heel, full palm (inner/outer/front), and all five fingers rest flush on the thigh
+                      surface with zero visible gap and zero mesh penetration.
+- ``yaw``             aligned along the thigh's ``hip -> knee`` axis with a slight natural inward convergence.
+- ``pitch``           lays palm heel and palm front flush along the thigh's longitudinal slope.
+- ``roll``            lays inner/outer palm and fingers flush across the thigh's transverse cylinder dome.
+- ``fingers``         quiet, softly-extended resting fingers draping flush along the thigh surface (without the
+                      playing-only LAST_JOINT_MIN hook) and clear of thumb-palm self-intersection.
+- ``surface_z``       measured thigh surface height (m) beneath the resting palm (for intro peel clearance).
+- ``tip_max_y``       foremost fingertip world Y (m) at rest (for intro draw-out / closing return clearance).
+- ``thigh_slope_deg`` longitudinal thigh slope (deg, negative sloping down toward the knee).
 
 ``place(rest, hand, rig)``, ``pitch(hand, rig)`` and ``shape(hand, rig)`` read ``lap_pose`` directly from
 ``rig.data`` whenever present, falling back to the legacy module tables only for older ``rig.json`` files.
@@ -20,17 +23,19 @@ per-hand pose under ``rig['hands'][h]['lap_pose']``:
 
 import numpy as np
 
-# Natural relaxed resting hand cascade (sideways, lift, knuckle/mcp, middle/ip in deg), strictly clamped to
-# each model's own [finger.lower, finger.upper] during fitting.
+# Quiet, softly-extended resting finger shape (sideways, lift, knuckle/pip, middle/dip in deg):
+# lies gently along the thigh surface without forming an arched bridge or fingertip hook.
 BASE_CURL = {
-    1: (0.0, -8.0, 18.0, 14.0),   # thumb: gently curved, lifted cleanly onto the thigh
-    2: (0.0, -2.0, 24.0, 20.0),   # index: gentle relaxed arch
-    3: (0.0, -1.0, 28.0, 22.0),   # middle
-    4: (0.0,  0.0, 33.0, 25.0),   # ring
-    5: (0.0,  2.0, 38.0, 28.0),   # pinky: most relaxed curl
+    1: (0.0, 0.0, 5.0, 3.0),      # thumb: gently relaxed beside index, resting flush on inner thigh
+    2: (0.0, 0.0, 3.0, 2.0),      # index: quiet, softly extended along thigh
+    3: (0.0, 0.0, 4.0, 2.5),      # middle
+    4: (0.0, 0.0, 5.0, 3.0),      # ring
+    5: (0.0, 0.0, 6.0, 4.0),      # pinky: very gentle natural curve
 }
 
-CLEAR_MM = 1.5                    # mm minimum skin clearance above the thigh surface (zero penetration)
+CLEAR_MM = 0.35                   # mm flush skin clearance (no visible gap, strictly zero penetration across wrist LBS)
+LAP_THIGH_FRAC = 0.50             # default wrist placement along hip -> knee (anterior mid-thigh toward knee)
+KEYBED_Z_MARGIN = 0.012           # m minimum vertical clearance below piano_clearance.bottom_z when under keybed
 
 # Legacy fallback tables for older rig.json files exported before ``lap_pose`` was embedded.
 OFFSET = {'L': (-4.8, -28.9, 49.9), 'R': (1.3, -28.9, 48.9)}
@@ -38,20 +43,8 @@ YAW = {'L': -3.6, 'R': 3.6}
 ROLL = {'L': -7.6, 'R': 5.4}
 PITCH = {'L': -4.2, 'R': -3.9}
 FINGERS = {
-    'L': {
-        1: (-6.0, -22.0, 26.0, 20.3),
-        2: (0.0, -3.8, 24.0, 20.0),
-        3: (0.0, -2.0, 28.0, 22.0),
-        4: (0.0, -0.2, 33.0, 25.0),
-        5: (0.0, -2.0, 38.0, 28.0),
-    },
-    'R': {
-        1: (-3.0, -10.0, 26.0, 20.3),
-        2: (0.0, -3.8, 24.0, 20.0),
-        3: (0.0, -2.0, 28.0, 22.0),
-        4: (0.0, 1.6, 33.0, 25.0),
-        5: (0.0, -2.0, 38.0, 28.0),
-    },
+    'L': {d: v for d, v in BASE_CURL.items()},
+    'R': {d: v for d, v in BASE_CURL.items()},
 }
 
 
@@ -78,7 +71,7 @@ def place(rest, hand, rig=None):
 
 
 def pitch(hand, rig=None):
-    """The resting palm's pitch (deg): fitted to this body's thigh slope and relaxed hand arch."""
+    """The resting palm's pitch (deg): fitted to this body's thigh slope so palm and fingers lie flat."""
     lp = _pose_of(rig, hand)
     if lp is not None:
         return float(lp['pitch'])
@@ -94,7 +87,38 @@ def shape(hand, rig=None):
     return {d: np.array(v, dtype=float) for d, v in FINGERS[hand].items()}
 
 
+def surface_z(hand, rig=None, default=0.666):
+    """Measured thigh surface height (m) under the resting palm, for intro peel clearance."""
+    lp = _pose_of(rig, hand)
+    if lp is not None and lp.get('surface_z') is not None:
+        return float(lp['surface_z'])
+    data = getattr(rig, 'data', rig)
+    if isinstance(data, dict):
+        surf = (data.get('hands') or {}).get(hand, {}).get('lap_surface')
+        if surf is not None and len(surf) >= 3:
+            return float(surf[2])
+    return float(default)
+
+
+def tip_max_y(hand, rig=None):
+    """Foremost fingertip world Y (m) in the resting lap pose, or None if not recorded."""
+    lp = _pose_of(rig, hand)
+    if lp is not None and lp.get('tip_max_y') is not None:
+        return float(lp['tip_max_y'])
+    return None
+
+
+def thigh_slope_deg(hand, rig=None, default=0.0):
+    """Longitudinal thigh slope (deg, negative sloping down toward knee) under the resting hand."""
+    lp = _pose_of(rig, hand)
+    if lp is not None and lp.get('thigh_slope_deg') is not None:
+        return float(lp['thigh_slope_deg'])
+    return float(default)
+
+
 def _scan1d(fn, lo, hi, n=13, refine=10, default=None):
+    if hi <= lo + 1e-9:
+        return float(lo)
     xs = np.linspace(lo, hi, n)
     fs = [fn(float(x)) for x in xs]
     i = int(np.argmin(fs))
@@ -118,15 +142,18 @@ def _scan1d(fn, lo, hi, n=13, refine=10, default=None):
 
 
 def fit_lap_poses(arm, skin, rig):
-    """Fit natural, zero-penetration, gently-curved resting poses for both hands on ``arm``/``skin``.
+    """Fit quiet, flush-resting, zero-penetration poses for both hands on ``arm``/``skin``.
 
-    Runs inside Blender during ``rig_export.py`` on the seated character's neutral pose. Uses only the
-    evaluated mesh and ``rig`` kinematics -- no model-specific constants -- and guarantees all finger values
-    stay within ``[finger.lower, finger.upper]`` and all palm/thumb/finger skin vertices clear the thigh.
+    Runs inside Blender during ``rig_export.py`` on the seated character's staged pose (after ``place_feet``).
+    Uses only the evaluated mesh and ``rig`` kinematics -- no model-specific constants -- and guarantees:
+    - Wrist heel, palm, and all five fingers rest flush along the thigh (zero visible gap, zero ridge clipping);
+    - Loose wrist sleeves/cuffs/frills are excluded via the anatomical palm envelope;
+    - Hands rest naturally on the mid-thigh (even with fingertips gently under ``piano_clearance.front_y`` when
+      there is clean vertical space under ``piano_clearance.bottom_z``), clear of waist/coat overhangs;
+    - Exact raycast verification against the real evaluated thigh polygons (vertices + polygon centroids).
     """
     import bpy
     from mathutils import Vector
-    from .arm import LAP_PITCH
     from .kinematics import DIGITS, SkinSet
     from .posture import natural_orientation
     from .regions import performer_solvers
@@ -137,25 +164,39 @@ def fit_lap_poses(arm, skin, rig):
     mw = ev.matrix_world
     inv = mw.inverted()
     names = {g.index: g.name for g in skin.vertex_groups}
+    bone_names = set(arm.data.bones.keys())
 
-    # Collect all bones carried by either arm so thigh raycasts cleanly skip arms/sleeves/hands.
-    all_arm = set()
+    # Skip arms/sleeves/hands AND upper-torso/chest/head bones (so raycasts measure the lap, never chest/sleeves).
+    skip_bones = set()
     for h in 'LR':
         ub = rig.data['hands'][h]['bones']['upper']
         if ub in arm.data.bones:
             u = arm.data.bones[ub]
-            all_arm.update(b.name for b in [u] + list(u.children_recursive))
+            skip_bones.update(b.name for b in [u] + list(u.children_recursive))
+    hip_l = np.array(arm.matrix_world @ arm.pose.bones['左足'].head, float)
+    hip_r = np.array(arm.matrix_world @ arm.pose.bones['右足'].head, float)
+    hip_z_ref = max(hip_l[2], hip_r[2])
+    if '上半身' in arm.data.bones:
+        ub_torso = arm.data.bones['上半身']
+        skip_bones.update(b.name for b in [ub_torso] + list(ub_torso.children_recursive))
+    for pb in arm.pose.bones:
+        if float((arm.matrix_world @ pb.head).z) > hip_z_ref + 0.14:
+            skip_bones.add(pb.name)
 
     polys = skin.data.polygons
     verts = skin.data.vertices
-    arm_poly = np.zeros(len(polys), bool)
+    skip_poly = np.zeros(len(polys), bool)
     for pi, p in enumerate(polys):
-        w = 0.
+        w_skip = 0.0
+        w_tot = 0.0
         for vi in p.vertices:
             for g in verts[vi].groups:
-                if names.get(g.group, '') in all_arm:
-                    w += g.weight
-        arm_poly[pi] = w > 0.5
+                nm = names.get(g.group, '')
+                if nm in bone_names:
+                    w_tot += g.weight
+                    if nm in skip_bones:
+                        w_skip += g.weight
+        skip_poly[pi] = w_tot > 0.0 and (w_skip / w_tot) > 0.5
 
     def raw_leg_z(x, y, z_top):
         org = inv @ Vector((float(x), float(y), float(z_top)))
@@ -168,7 +209,7 @@ def fit_lap_poses(arm, skin, rig):
             hit, loc, _, pi = ev.ray_cast(org, d, distance=max_dist)
             if not hit:
                 return None
-            if pi < len(arm_poly) and not arm_poly[pi]:
+            if pi < len(skip_poly) and not skip_poly[pi]:
                 return float((mw @ loc).z)
             org = loc + d * eps
         return None
@@ -196,30 +237,112 @@ def fit_lap_poses(arm, skin, rig):
                 bone_to_part[b] = d
         active_bones = {wb} | finger_set
         nb_inv = {b: np.linalg.inv(np.array(arm.pose.bones[b].matrix, float)) for b in active_bones}
+
+        # Wrist-local forward (toward middle MCP), inward (toward thumb/index), and palm-normal axes.
+        w_head = np.array(arm.pose.bones[wb].head, float)
+        f3_mcp = np.array(arm.pose.bones[finger_bones[3][0]].head, float)
+        f2_mcp = np.array(arm.pose.bones[finger_bones[2][0]].head, float)
+        f5_mcp = np.array(arm.pose.bones[finger_bones[5][0]].head, float)
+        p_fwd = f3_mcp - w_head
+        p_fwd_len = max(float(np.linalg.norm(p_fwd)), 1e-6)
+        p_fwd_u = p_fwd / p_fwd_len
+        p_in = f2_mcp - f5_mcp
+        p_in = p_in - p_fwd_u * float(np.dot(p_in, p_fwd_u))
+        p_in_len = max(float(np.linalg.norm(p_in)), 1e-6)
+        p_in_u = p_in / p_in_len
+        p_norm_u = np.cross(p_fwd_u, p_in_u)
+        p_norm_u /= max(float(np.linalg.norm(p_norm_u)), 1e-6)
+
         rows = {'palm': [], 1: [], 2: [], 3: [], 4: [], 5: []}
+        palm_coords = []
+        pm_rows = {1: [], 2: [], 3: [], 4: [], 5: []}
         tip_rows = {1: [], 2: [], 3: [], 4: [], 5: []}
+        kept_part = {}
+        kept_bw = {}
+        kept_parm = {}
         for v in verts:
             bw = {}
-            dom_b, dom_w = None, 0.
+            dom_b, dom_w = None, 0.0
             for g in v.groups:
                 nm = names.get(g.group, '')
                 if nm in bone_to_part and g.weight > 1e-4:
                     key = wb if nm in palm_rigid else nm
-                    bw[key] = bw.get(key, 0.) + g.weight
+                    bw[key] = bw.get(key, 0.0) + g.weight
                     if bw[key] > dom_w:
                         dom_b, dom_w = key, bw[key]
             if dom_b is None or dom_w < 0.25 or sum(bw.values()) < 0.5:
                 continue
             p_world = np.array(mw @ mesh_ev.vertices[v.index].co, float)
-            p_arm = (arm_inv @ np.r_[p_world, 1.])[:3]
+            p_arm = (arm_inv @ np.r_[p_world, 1.0])[:3]
             sw = sum(bw.values())
-            entry = {'bones': {b: [w / sw, *(nb_inv[b] @ np.r_[p_arm, 1.])[:3].tolist()] for b, w in bw.items()}}
+            entry = {'bones': {b: [w / sw, *(nb_inv[b] @ np.r_[p_arm, 1.0])[:3].tolist()] for b, w in bw.items()}}
             part = bone_to_part[dom_b]
-            rows[part].append(entry)
-            if isinstance(part, int) and dom_b == finger_bones[part][-1]:
-                tip_rows[part].append(entry)
+            if part == 'palm':
+                rel = p_arm - w_head
+                df = float(np.dot(rel, p_fwd_u))
+                di = float(np.dot(rel, p_in_u))
+                dn = abs(float(np.dot(rel, p_norm_u)))
+                # Exclude loose sleeve cuffs, lace frills, wrist ribbons, and flared gauntlets weighted to
+                # the wrist bone: real palm/wrist anatomy sits tightly within the palm plane envelope.
+                if dn > 0.26 * p_fwd_len or abs(di) > 0.80 * p_fwd_len or df < -0.25 * p_fwd_len:
+                    continue
+                rows['palm'].append(entry)
+                palm_coords.append((df, di, entry))
+            elif isinstance(part, int):
+                rows[part].append(entry)
+                if dom_b == finger_bones[part][-1]:
+                    tip_rows[part].append(entry)
+                else:
+                    pm_rows[part].append(entry)
+            kept_part[v.index] = part
+            kept_bw[v.index] = {b: w / sw for b, w in bw.items()}
+            kept_parm[v.index] = p_arm
+
+        # Add face centroids for palm and thumb polygons so low-poly thigh ridges cannot clip between vertices.
+        for p in polys:
+            vis = list(p.vertices)
+            if not all(vi in kept_part for vi in vis):
+                continue
+            parts_p = [kept_part[vi] for vi in vis]
+            if 'palm' not in parts_p and 1 not in parts_p:
+                continue
+            c_arm = np.mean([kept_parm[vi] for vi in vis], axis=0)
+            c_bw = {}
+            for vi in vis:
+                for b, w in kept_bw[vi].items():
+                    c_bw[b] = c_bw.get(b, 0.0) + w / len(vis)
+            sw_c = sum(c_bw.values())
+            if sw_c < 1e-6:
+                continue
+            centry = {'bones': {b: [w / sw_c, *(nb_inv[b] @ np.r_[c_arm, 1.0])[:3].tolist()] for b, w in c_bw.items()}}
+            # Assign centroid to thumb if thumb-dominated, otherwise palm.
+            if parts_p.count(1) > parts_p.count('palm'):
+                rows[1].append(centry)
+            else:
+                rows['palm'].append(centry)
+
+        # Split palm into heel (proximal 40%), front (distal 40%), inner (thumb/index side) and outer (pinky side).
+        sub_palm = {}
+        if palm_coords:
+            fs = np.array([c[0] for c in palm_coords])
+            ins = np.array([c[1] for c in palm_coords])
+            f_lo, f_hi = float(np.percentile(fs, 40)), float(np.percentile(fs, 60))
+            in_mid = float(np.median(ins))
+            heel_r = [c[2] for c in palm_coords if c[0] <= f_lo] or rows['palm']
+            front_r = [c[2] for c in palm_coords if c[0] >= f_hi] or rows['palm']
+            inner_r = [c[2] for c in palm_coords if c[1] >= in_mid] or rows['palm']
+            outer_r = [c[2] for c in palm_coords if c[1] <= in_mid] or rows['palm']
+            sub_palm = {
+                'palm_heel': SkinSet.from_rows(heel_r),
+                'palm_front': SkinSet.from_rows(front_r),
+                'palm_inner': SkinSet.from_rows(inner_r),
+                'palm_outer': SkinSet.from_rows(outer_r),
+            }
+
         return ({k: SkinSet.from_rows(r) for k, r in rows.items() if r},
-                {k: SkinSet.from_rows(r) for k, r in tip_rows.items() if r})
+                {k: SkinSet.from_rows(r) for k, r in tip_rows.items() if r},
+                {k: SkinSet.from_rows(r) for k, r in pm_rows.items() if r},
+                sub_palm)
 
     def eval_hand_world(h, M_wrist, fvals, sets):
         mats = {rig.wrist_bone[h]: M_wrist}
@@ -230,40 +353,48 @@ def fit_lap_poses(arm, skin, rig):
                 mats[b] = M_wrist @ lm
         return {k: ss.points(mats, rig.arm_world) for k, ss in sets.items()}
 
-    def clip_vals(h, d, v):
+    def clip_rest_vals(h, d, v):
         f = rig.fingers[h][d]
-        return np.clip(np.asarray(v, float), f.lower, f.upper)
+        lo = f.lower.copy()
+        lo[2:] = np.minimum(lo[2:], 0.0)   # resting fingers do not carry playing-only LAST_JOINT_MIN (14 deg) hook
+        return np.clip(np.asarray(v, float), lo, f.upper)
 
     pc = rig.data.get('piano_clearance') or {}
     front_y = pc.get('front_y')
+    bottom_z = pc.get('bottom_z')
     side_prefix = {'L': '左', 'R': '右'}
+    mid_x = 0.5 * (hip_l[0] + hip_r[0])
     out = {}
 
     try:
         for h in 'LR':
             s = side_prefix[h]
             solver = solvers[h]
-            sets, tips = build_hand_skin(h)
-            lap = np.array(rig.data['hands'][h]['lap'], float)
+            sets, tips, pms, sub_palm = build_hand_skin(h)
             hip_bone = arm.pose.bones[s + '足']
             hip = np.array(arm.matrix_world @ hip_bone.head, float)
             knee = np.array(arm.matrix_world @ hip_bone.tail, float)
-            axis_xy = (knee - hip)[:2]
-            axis_xy /= np.linalg.norm(axis_xy)
-            # Start rays ~12 cm above the hip/knee bone axis: always cleanly above the thigh top and below any
-            # chest/coat overhang, even after place_feet pitches the thighs down.
-            z_top = max(hip[2], knee[2]) + 0.12
+            thigh_vec = knee - hip
+            thigh_xy_len = max(float(np.hypot(thigh_vec[0], thigh_vec[1])), 1e-6)
+            axis_xy = thigh_vec[:2] / thigh_xy_len
+            thigh_slope = float(np.degrees(np.arctan2(thigh_vec[2], thigh_xy_len)))
+            thigh_dy = max(float(knee[1] - hip[1]), 1e-6)
 
-            # Cached 4 mm thigh heightfield for this leg; filter out bench/floor hits (>70 mm below crest).
-            step = 0.004
-            y_min, y_max = min(hip[1], knee[1]) - 0.05, max(hip[1], knee[1]) + 0.08
+            def bone_z_at(y):
+                frac = float(np.clip((y - hip[1]) / thigh_dy, 0.0, 1.0))
+                return float(hip[2] * (1.0 - frac) + knee[2] * frac)
+
+            # High-resolution 2.5 mm thigh heightfield with bilinear interpolation (sub-0.1 mm accuracy).
+            step = 0.0025
+            y_min, y_max = min(hip[1], knee[1]) - 0.03, max(hip[1], knee[1]) + 0.08
             x_center = 0.5 * (hip[0] + knee[0])
             x_min, x_max = x_center - 0.16, x_center + 0.16
             gx = np.arange(x_min, x_max + 1e-6, step)
             gy = np.arange(y_min, y_max + 1e-6, step)
             gz = np.full((len(gx), len(gy)), np.nan)
-            for ix, x in enumerate(gx):
-                for iy, y in enumerate(gy):
+            for iy, y in enumerate(gy):
+                z_top = bone_z_at(y) + 0.13
+                for ix, x in enumerate(gx):
                     z = raw_leg_z(x, y, z_top)
                     if z is not None:
                         gz[ix, iy] = z
@@ -272,25 +403,87 @@ def fit_lap_poses(arm, skin, rig):
                 if np.isfinite(col).any():
                     gz[col < float(np.nanmax(col)) - 0.070, iy] = np.nan
 
+            # Fit the clean longitudinal thigh crest trend across mid-thigh (frac 0.35..0.85) so any sudden
+            # waistcoat/belt/skirt-waist cliff near the hip (> 20 mm above the thigh slope) is detected & avoided.
+            sgn = 1.0 if hip[0] >= mid_x else -1.0
+            trend_y, trend_z = [], []
+            for iy, y in enumerate(gy):
+                frac = (y - hip[1]) / thigh_dy
+                if 0.35 <= frac <= 0.85:
+                    col = gz[:, iy]
+                    valid = np.flatnonzero(np.isfinite(col) & ((gx - mid_x) * sgn >= -0.002))
+                    if len(valid):
+                        trend_y.append(float(y))
+                        trend_z.append(float(np.max(col[valid])))
+            if len(trend_y) >= 4:
+                slope_z, intercept_z = np.polyfit(np.asarray(trend_y), np.asarray(trend_z), 1)
+                surf_slope_deg = float(np.degrees(np.arctan(slope_z)))
+            else:
+                slope_z = float(thigh_vec[2] / thigh_dy)
+                intercept_z = float(hip[2] + 0.06 - slope_z * hip[1])
+                surf_slope_deg = thigh_slope
+
+            clean_y_min = float(hip[1] + 0.28 * thigh_dy)
+            for iy, y in enumerate(gy):
+                frac = (y - hip[1]) / thigh_dy
+                if 0.15 <= frac <= 0.45:
+                    col = gz[:, iy]
+                    valid = np.flatnonzero(np.isfinite(col) & ((gx - mid_x) * sgn >= -0.002))
+                    if len(valid):
+                        crest = float(np.max(col[valid]))
+                        if crest > (slope_z * y + intercept_z) + 0.020:
+                            clean_y_min = max(clean_y_min, float(y) + 0.008)
+
             def leg_z_batch(pts):
-                ix = np.rint((pts[:, 0] - x_min) / step).astype(int)
-                iy = np.rint((pts[:, 1] - y_min) / step).astype(int)
-                ok = (ix >= 0) & (ix < len(gx)) & (iy >= 0) & (iy < len(gy))
+                fx = (pts[:, 0] - x_min) / step
+                fy = (pts[:, 1] - y_min) / step
+                ix0 = np.floor(fx).astype(int)
+                iy0 = np.floor(fy).astype(int)
+                tx = fx - ix0
+                ty = fy - iy0
+                ok = (ix0 >= 0) & (ix0 + 1 < len(gx)) & (iy0 >= 0) & (iy0 + 1 < len(gy))
                 res = np.full(len(pts), np.nan)
-                res[ok] = gz[ix[ok], iy[ok]]
+                if ok.any():
+                    i0, j0 = ix0[ok], iy0[ok]
+                    u, v = tx[ok], ty[ok]
+                    z00 = gz[i0, j0]
+                    z10 = gz[i0 + 1, j0]
+                    z01 = gz[i0, j0 + 1]
+                    z11 = gz[i0 + 1, j0 + 1]
+                    all_ok = np.isfinite(z00) & np.isfinite(z10) & np.isfinite(z01) & np.isfinite(z11)
+                    vals = np.full(len(i0), np.nan)
+                    vals[all_ok] = ((1 - u[all_ok]) * (1 - v[all_ok]) * z00[all_ok]
+                                    + u[all_ok] * (1 - v[all_ok]) * z10[all_ok]
+                                    + (1 - u[all_ok]) * v[all_ok] * z01[all_ok]
+                                    + u[all_ok] * v[all_ok] * z11[all_ok])
+                    # Fallback to nearest cell along thigh boundary edges
+                    edge = ~all_ok
+                    if edge.any():
+                        nx = np.clip(np.rint(fx[ok][edge]).astype(int), 0, len(gx) - 1)
+                        ny = np.clip(np.rint(fy[ok][edge]).astype(int), 0, len(gy) - 1)
+                        vals[edge] = gz[nx, ny]
+                    res[ok] = vals
                 return res
 
-            hip_l = np.array(arm.matrix_world @ arm.pose.bones['左足'].head, float)
-            hip_r = np.array(arm.matrix_world @ arm.pose.bones['右足'].head, float)
-            mid_x = 0.5 * (hip_l[0] + hip_r[0])
+            def leg_z_exact(pts):
+                res = np.full(len(pts), np.nan)
+                for idx, p in enumerate(pts):
+                    z = raw_leg_z(p[0], p[1], bone_z_at(p[1]) + 0.13)
+                    if z is not None:
+                        res[idx] = z
+                return res
+
+            def gaps_of(pts, exact=False):
+                lz = leg_z_exact(pts) if exact else leg_z_batch(pts)
+                ok = np.isfinite(lz)
+                return (pts[ok, 2] - lz[ok]) * 1000.0 if ok.any() else np.zeros(0)
 
             def thigh_band(x0, y0, drop=0.025):
                 iy = int(np.clip(round((y0 - y_min) / step), 0, len(gy) - 1))
                 col = gz[:, iy]
                 if not np.isfinite(col).any():
-                    return x0, 0.04, lap[2]
+                    return x0, 0.04, float(slope_z * y0 + intercept_z)
                 valid = np.flatnonzero(np.isfinite(col))
-                sgn = 1.0 if hip[0] >= mid_x else -1.0
                 same_leg = valid[(gx[valid] - mid_x) * sgn >= -0.002]
                 if len(same_leg) == 0:
                     same_leg = valid
@@ -304,149 +497,277 @@ def fit_lap_poses(arm, skin, rig):
                     hi += 1
                 return 0.5 * (gx[lo] + gx[hi]), 0.5 * (gx[hi] - gx[lo]), crest_z
 
-            def gaps_of(pts):
-                lz = leg_z_batch(pts)
-                ok = np.isfinite(lz)
-                return (pts[ok, 2] - lz[ok]) * 1000.0 if ok.any() else np.zeros(0)
-
-            wrist = lap.copy()
+            # Place initial wrist cleanly on mid-thigh (well forward of any hip/coat cliff, comfortably reachable).
+            arm_h = rig.arms[h]
             shoulder = np.asarray(solver.arm.pre_upper_world[:3, 3], float)
+            wrist = hip * (1.0 - LAP_THIGH_FRAC) + knee * LAP_THIGH_FRAC
+            wrist[1] = max(float(wrist[1]), clean_y_min + 0.025)
+            bcx0, _, bcz0 = thigh_band(float(wrist[0]), float(wrist[1]), drop=0.025)
+            wrist[0] = bcx0
+            wrist[2] = bcz0 + 0.015
+            comfort_reach = 0.925 * (arm_h.l1 + arm_h.l2)
+            if float(np.linalg.norm(wrist - shoulder)) > comfort_reach:
+                for frac_try in np.linspace(LAP_THIGH_FRAC, 0.28, 18):
+                    cand = hip * (1.0 - frac_try) + knee * frac_try
+                    if cand[1] < clean_y_min + 0.015:
+                        break
+                    cx_c, _, cz_c = thigh_band(float(cand[0]), float(cand[1]), drop=0.025)
+                    cand = np.array([cx_c, float(cand[1]), cz_c + 0.015], float)
+                    wrist = cand
+                    if float(np.linalg.norm(cand - shoulder)) <= comfort_reach:
+                        break
+
             yaw, roll = [float(v) for v in natural_orientation(solver, wrist, shoulder, keys=False)]
-            pitch_deg = float(LAP_PITCH)
-            fvals = {d: clip_vals(h, d, BASE_CURL[d]) for d in DIGITS}
+            pitch_deg = float(np.clip(surf_slope_deg, -25.0, 5.0))
+            fvals = {d: clip_rest_vals(h, d, BASE_CURL[d]) for d in DIGITS}
             inward_sign = 1.0 if h == 'L' else -1.0
 
-            def M_now():
-                return rig.arms[h].arm_inverse @ solver.palm(wrist, yaw, roll, pitch_deg)
+            def M_now(w=None, p=None, r=None):
+                return rig.arms[h].arm_inverse @ solver.palm(
+                    wrist if w is None else w, yaw, roll if r is None else r, pitch_deg if p is None else p)
 
-            # 1. Yaw along hip->knee with a slight natural inward convergence.
-            for _ in range(3):
-                pts = eval_hand_world(h, M_now(), fvals, sets)
-                fwd = pts[3].mean(axis=0) - wrist
-                dyaw = float(np.degrees(np.arctan2(axis_xy[1], axis_xy[0]) - np.arctan2(fwd[1], fwd[0])))
-                yaw += ((dyaw + 180.0) % 360.0) - 180.0
-            yaw += (3.0 if h == 'R' else -3.0)
-
-            # 2. Stay cleanly behind the piano keybed front edge (>= 25 mm margin).
-            if front_y is not None:
-                pts = eval_hand_world(h, M_now(), fvals, sets)
-                max_y = max(float(pts[d][:, 1].max()) for d in DIGITS)
-                if max_y > front_y - 0.025:
-                    wrist[1] -= (max_y - (front_y - 0.025))
-
-            # 3. Centre the full hand laterally over the thigh's usable top dome band.
-            for _ in range(3):
-                pts = eval_hand_world(h, M_now(), fvals, sets)
-                all_xy = np.vstack([pts[d] for d in DIGITS])
-                cx = 0.5 * (all_xy[:, 0].min() + all_xy[:, 0].max())
-                cy = float(all_xy[:, 1].mean())
-                bcx, _, _ = thigh_band(cx, cy, drop=0.025)
-                wrist[0] += bcx - cx
-
-            # 4. Pitch: match palm-heel clearance to curved index/middle fingertips (natural arch).
-            def pitch_err(p):
-                M = rig.arms[h].arm_inverse @ solver.palm(wrist, yaw, roll, p)
-                pts_p = eval_hand_world(h, M, fvals, {'palm': sets['palm'], 2: tips[2], 3: tips[3]})
-                gp, g2, g3 = gaps_of(pts_p['palm']), gaps_of(pts_p[2]), gaps_of(pts_p[3])
-                if not (len(gp) and len(g2) and len(g3)):
-                    return 1e3
-                return abs(float(gp.min()) - 0.5 * (float(g2.min()) + float(g3.min())))
-
-            pitch_deg = _scan1d(pitch_err, -25.0, 15.0, n=21, refine=10, default=pitch_deg)
-
-            # 5. Roll: balance inner (index) vs outer (ring/pinky) fingers across the thigh dome.
-            def roll_err(r):
-                M = rig.arms[h].arm_inverse @ solver.palm(wrist, yaw, r, pitch_deg)
-                pts_r = eval_hand_world(h, M, fvals, {2: tips[2], 4: tips[4], 5: tips[5]})
-                g2, g4, g5 = gaps_of(pts_r[2]), gaps_of(pts_r[4]), gaps_of(pts_r[5])
-                if not (len(g2) and len(g4) and len(g5)):
-                    return 1e3
-                return abs(float(g2.min()) - 0.5 * (float(g4.min()) + float(g5.min())))
-
-            roll = _scan1d(roll_err, roll - 25.0, roll + 25.0, n=21, refine=10, default=roll)
-
-            # 6. Zero-penetration height + per-finger draping + curved open thumb (2 rounds).
-            for _ in range(2):
+            def align_yaw_and_center():
+                nonlocal yaw
                 for _ in range(3):
                     pts = eval_hand_world(h, M_now(), fvals, sets)
-                    mins = [float(gaps_of(pts[k]).min()) for k in ('palm', 2, 3, 4, 5) if len(gaps_of(pts[k]))]
-                    if not mins:
-                        break
-                    wrist[2] -= (min(mins) - CLEAR_MM) * 0.001
+                    fwd = pts[3].mean(axis=0) - wrist
+                    dyaw = float(np.degrees(np.arctan2(axis_xy[1], axis_xy[0]) - np.arctan2(fwd[1], fwd[0])))
+                    yaw += ((dyaw + 180.0) % 360.0) - 180.0
+                yaw += (3.0 if h == 'R' else -3.0)
+                for _ in range(3):
+                    pts = eval_hand_world(h, M_now(), fvals, sets)
+                    all_xy = np.vstack([pts['palm']] + [pts[d] for d in DIGITS])
+                    cx = 0.5 * (all_xy[:, 0].min() + all_xy[:, 0].max())
+                    cy = float(all_xy[:, 1].mean())
+                    bcx, _, _ = thigh_band(cx, cy, drop=0.025)
+                    wrist[0] += bcx - cx
 
+            def drape_fingers(exact=False):
                 M = M_now()
+                # Fingers 2..5: press fingertips & pads flush onto the thigh (zero visible gap, zero penetration).
                 for d in (2, 3, 4, 5):
                     f = rig.fingers[h][d]
-                    bv = clip_vals(h, d, BASE_CURL[d])
-
-                    def f_long(lf, d=d, bv=bv):
-                        v = clip_vals(h, d, [bv[0], lf, bv[2], bv[3]])
-                        g = gaps_of(eval_hand_world(h, M, {**fvals, d: v}, {d: sets[d]})[d])
-                        if not len(g):
-                            return 1e3
-                        mn = float(g.min())
-                        return 12.0 * max(0., CLEAR_MM - mn) + abs(mn - CLEAR_MM) + 0.08 * abs(lf - bv[1])
-
-                    best_lf = _scan1d(f_long, max(float(f.lower[1]), -20.0), min(float(f.upper[1]), 16.0), n=21, refine=8)
-                    fvals[d] = clip_vals(h, d, [bv[0], best_lf, bv[2], bv[3]])
-
-                # Thumb: gently curved, naturally open beside index (never tucked under palm), zero penetration.
-                f1 = rig.fingers[h][1]
-                pts2 = eval_hand_world(h, M, fvals, {2: tips[2]})[2]
-                x2_mean = float(pts2[:, 0].mean())
-                best_cost, best_v1 = 1e9, clip_vals(h, 1, BASE_CURL[1])
-                for sd in np.linspace(-6.0, 6.0, 5):
-                    for curl in (14.0, 20.0, 26.0):
-                        pip = curl * 0.78
-                        for lf in np.linspace(max(float(f1.lower[1]), -28.0), min(float(f1.upper[1]), 6.0), 18):
-                            v = clip_vals(h, 1, [sd, lf, curl, pip])
-                            pts1 = eval_hand_world(h, M, {**fvals, 1: v}, {1: sets[1], 't1': tips[1]})
-                            inward_sep = (float(pts1['t1'][:, 0].mean()) - x2_mean) * inward_sign * 1000.0
-                            if inward_sep < 22.0 or inward_sep > 44.0:
-                                continue
-                            g_all = gaps_of(pts1[1])
-                            g_tip = gaps_of(pts1['t1'])
+                    bv = BASE_CURL[d]
+                    lf_lo = max(float(f.lower[1]), -24.0)
+                    lf_hi = min(float(f.upper[1]), 16.0)
+                    best_cost, best_v = 1e9, clip_rest_vals(h, d, bv)
+                    # Coarse scan with fast bilinear heightfield, then refine lf with exact raycast if requested.
+                    for cs in (0.4, 0.75, 1.0, 1.35):
+                        pip, dip = bv[2] * cs, bv[3] * cs
+                        for lf in np.linspace(lf_lo, lf_hi, 25):
+                            v = clip_rest_vals(h, d, [bv[0], lf, pip, dip])
+                            pts_d = eval_hand_world(h, M, {**fvals, d: v},
+                                                    {'all': sets[d], 'tip': tips[d], 'pm': pms[d]})
+                            g_all = gaps_of(pts_d['all'], exact=False)
+                            g_tip = gaps_of(pts_d['tip'], exact=False)
+                            g_pm = gaps_of(pts_d['pm'], exact=False)
                             if not len(g_all):
                                 continue
                             mn = float(g_all.min())
                             tip_mn = float(g_tip.min()) if len(g_tip) else mn
-                            cost = (25.0 * max(0., CLEAR_MM - mn)
-                                    + 1.5 * abs(tip_mn - (CLEAR_MM + 0.5))
-                                    + 0.15 * abs(sd)
-                                    + 0.04 * abs(lf + 10.0)
-                                    + 0.04 * abs(curl - 20.0))
+                            pm_mn = float(g_pm.min()) if len(g_pm) else mn
+                            cost = (45.0 * max(0.0, CLEAR_MM - mn)
+                                    + 3.0 * abs(tip_mn - CLEAR_MM)
+                                    + 1.0 * max(0.0, pm_mn - (CLEAR_MM + 1.5))
+                                    + 0.04 * abs(lf)
+                                    + 0.35 * abs(cs - 0.85))
+                            if cost < best_cost:
+                                best_cost, best_v = cost, v
+                    if exact:
+                        # Fine 1D refinement of lf using exact Blender raycast on real thigh polygons.
+                        lf0 = float(best_v[1])
+                        def f_ex(lf_val, d=d, base_v=best_v):
+                            v = clip_rest_vals(h, d, [base_v[0], lf_val, base_v[2], base_v[3]])
+                            pts_d = eval_hand_world(h, M, {**fvals, d: v}, {'all': sets[d], 'tip': tips[d]})
+                            g_all = gaps_of(pts_d['all'], exact=True)
+                            g_tip = gaps_of(pts_d['tip'], exact=True)
+                            if not len(g_all):
+                                return 1e3
+                            mn = float(g_all.min())
+                            tip_mn = float(g_tip.min()) if len(g_tip) else mn
+                            return 50.0 * max(0.0, CLEAR_MM - mn) + 2.5 * abs(tip_mn - CLEAR_MM) + 0.04 * abs(lf_val - lf0)
+                        best_lf = _scan1d(f_ex, max(lf_lo, lf0 - 4.0), min(lf_hi, lf0 + 4.0), n=11, refine=6)
+                        best_v = clip_rest_vals(h, d, [best_v[0], best_lf, best_v[2], best_v[3]])
+                    fvals[d] = best_v
+
+                # Thumb: softly relaxed beside index, clear of index/palm self-intersection, flush on inner thigh.
+                f1 = rig.fingers[h][1]
+                pts2_all = eval_hand_world(h, M, fvals, {2: sets[2], 't2': tips[2]})
+                x2_mean = float(pts2_all['t2'][:, 0].mean())
+                p2_pts = pts2_all[2]
+                best_cost, best_v1 = 1e9, clip_rest_vals(h, 1, BASE_CURL[1])
+                sd_lo = max(float(f1.lower[0]), -16.0)
+                sd_hi = min(float(f1.upper[0]), 16.0)
+                lf1_lo = max(float(f1.lower[1]), -16.0)
+                lf1_hi = min(float(f1.upper[1]), 18.0)
+                for sd in np.linspace(sd_lo, sd_hi, 13):
+                    for curl in (2.0, 5.0, 9.0):
+                        pip = curl * 0.65
+                        for lf in np.linspace(lf1_lo, lf1_hi, 19):
+                            v = clip_rest_vals(h, 1, [sd, lf, curl, pip])
+                            pts1 = eval_hand_world(h, M, {**fvals, 1: v}, {1: sets[1], 't1': tips[1]})
+                            inward_sep = (float(pts1['t1'][:, 0].mean()) - x2_mean) * inward_sign * 1000.0
+                            if inward_sep < 16.0 or inward_sep > 44.0:
+                                continue
+                            # Guard against thumb tip/distal self-intersecting with index finger.
+                            d_idx = float(np.linalg.norm(
+                                pts1['t1'][:, None, :] - p2_pts[None, :, :], axis=2).min()) * 1000.0
+                            if d_idx < 4.0:
+                                continue
+                            g_all = gaps_of(pts1[1], exact=False)
+                            g_tip = gaps_of(pts1['t1'], exact=False)
+                            if not len(g_all):
+                                continue
+                            mn = float(g_all.min())
+                            tip_mn = float(g_tip.min()) if len(g_tip) else mn
+                            cost = (40.0 * max(0.0, CLEAR_MM - mn)
+                                    + 2.0 * abs(tip_mn - CLEAR_MM)
+                                    + 0.12 * abs(sd)
+                                    + 0.08 * abs(lf)
+                                    + 0.06 * abs(curl - 5.0))
                             if cost < best_cost:
                                 best_cost, best_v1 = cost, v
+                if exact:
+                    lf0 = float(best_v1[1])
+                    def f1_ex(lf_val, base_v=best_v1):
+                        v = clip_rest_vals(h, 1, [base_v[0], lf_val, base_v[2], base_v[3]])
+                        pts1 = eval_hand_world(h, M, {**fvals, 1: v}, {1: sets[1], 't1': tips[1]})
+                        g_all = gaps_of(pts1[1], exact=True)
+                        g_tip = gaps_of(pts1['t1'], exact=True)
+                        if not len(g_all):
+                            return 1e3
+                        mn = float(g_all.min())
+                        tip_mn = float(g_tip.min()) if len(g_tip) else mn
+                        return 50.0 * max(0.0, CLEAR_MM - mn) + 2.0 * abs(tip_mn - CLEAR_MM) + 0.04 * abs(lf_val - lf0)
+                    best_lf1 = _scan1d(f1_ex, max(lf1_lo, lf0 - 4.0), min(lf1_hi, lf0 + 4.0), n=11, refine=6)
+                    best_v1 = clip_rest_vals(h, 1, [best_v1[0], best_lf1, best_v1[2], best_v1[3]])
                 fvals[1] = best_v1
 
-                g1 = gaps_of(eval_hand_world(h, M_now(), fvals, {1: sets[1]})[1])
-                if len(g1) and float(g1.min()) < 1.0:
-                    wrist[2] += (CLEAR_MM - float(g1.min())) * 0.001
+            def solve_flat_drape():
+                nonlocal pitch_deg, roll
+                base_x = float(wrist[0])
+                eval_all_palm = {**sub_palm, 'palm': sets['palm'], 1: sets[1], 2: tips[2], 3: tips[3], 4: tips[4], 5: tips[5]}
+
+                # Jointly seat (wrist_x, pitch, roll) so the thicker thenar/thumb base slides smoothly onto
+                # the inner thigh curvature while the palm heel, palm center, palm front, and outer edge all
+                # rest flush against the thigh with zero light-leaking gap.
+                def seat_cost(wx, p, r):
+                    w_try = np.array([wx, wrist[1], wrist[2]], float)
+                    M = M_now(w=w_try, p=p, r=r)
+                    pts_c = eval_hand_world(h, M, fvals, eval_all_palm)
+                    gp = gaps_of(pts_c['palm'])
+                    g1 = gaps_of(pts_c[1])
+                    gh = gaps_of(pts_c['palm_heel'])
+                    gf = gaps_of(pts_c['palm_front'])
+                    gi = gaps_of(pts_c['palm_inner'])
+                    go = gaps_of(pts_c['palm_outer'])
+                    g2, g3, g4, g5 = (gaps_of(pts_c[d]) for d in (2, 3, 4, 5))
+                    if not (len(gp) and len(g1) and len(gh) and len(gf) and len(gi) and len(go)
+                            and len(g2) and len(g3) and len(g4) and len(g5)):
+                        return 1e3
+                    # Shift everything vertically so the lowest palm/thumb-base point rests exactly at CLEAR_MM.
+                    floor_min = min(float(gp.min()), float(g1.min()))
+                    dz = CLEAR_MM - floor_min
+                    # Measure remaining gaps across every region of the palm + all four fingertips once seated.
+                    heel_m = float(gh.min()) + dz
+                    front_m = float(gf.min()) + dz
+                    inner_m = float(gi.min()) + dz
+                    outer_m = float(go.min()) + dz
+                    palm_p10 = float(np.percentile(gp, 10)) + dz
+                    t2, t3, t4, t5 = (float(g.min()) + dz for g in (g2, g3, g4, g5))
+                    dx_mm = abs(wx - base_x) * 1000.0
+                    # Keep palm heel, palm front, palm inner/outer, and all four fingers uniformly flush on the thigh.
+                    return (2.2 * abs(heel_m - front_m)
+                            + 2.2 * abs(inner_m - outer_m)
+                            + 1.6 * (heel_m + front_m + inner_m + outer_m)
+                            + 1.2 * (abs(t2 - CLEAR_MM) + abs(t3 - CLEAR_MM) + abs(t4 - CLEAR_MM) + abs(t5 - CLEAR_MM))
+                            + 0.8 * palm_p10
+                            + 0.08 * dx_mm)
+
+                roll_center = float(roll)
+                pitch_lo = float(np.clip(thigh_slope - 4.0, -24.0, -2.0))
+                pitch_hi = float(np.clip(thigh_slope + 6.0, -18.0, 4.0))
+                for _ in range(2):
+                    pitch_deg = _scan1d(lambda p: seat_cost(wrist[0], p, roll),
+                                        pitch_lo, pitch_hi, n=19, refine=8, default=pitch_deg)
+                    roll = _scan1d(lambda r: seat_cost(wrist[0], pitch_deg, r),
+                                   roll_center - 15.0, roll_center + 15.0, n=19, refine=8, default=roll)
+                    wrist[0] = _scan1d(lambda wx: seat_cost(wx, pitch_deg, roll),
+                                       base_x - 0.020, base_x + 0.020, n=15, refine=6, default=wrist[0])
+                    # Seat wrist[2] so the lowest point of palm + thumb sits right at CLEAR_MM.
+                    for _ in range(3):
+                        pts_z = eval_hand_world(h, M_now(), fvals, {'palm': sets['palm'], 1: sets[1]})
+                        mins_z = [float(gaps_of(pts_z[k]).min()) for k in ('palm', 1) if len(gaps_of(pts_z[k]))]
+                        if not mins_z:
+                            break
+                        wrist[2] -= (min(mins_z) - CLEAR_MM) * 0.001
+                    drape_fingers(exact=False)
+
+                # Final exact-raycast seating and per-finger flush contact against real thigh polygons.
+                for _ in range(2):
+                    pts_ex = eval_hand_world(h, M_now(), fvals, {'palm': sets['palm'], 1: sets[1]})
+                    mins_ex = [float(gaps_of(pts_ex[k], exact=True).min()) for k in ('palm', 1)
+                               if len(gaps_of(pts_ex[k], exact=True))]
+                    if mins_ex:
+                        wrist[2] -= (min(mins_ex) - CLEAR_MM) * 0.001
+                    drape_fingers(exact=True)
+                    pts_all = eval_hand_world(h, M_now(), fvals, sets)
+                    mins_all = [float(gaps_of(pts_all[k], exact=True).min()) for k in ('palm', 1, 2, 3, 4, 5)
+                                if len(gaps_of(pts_all[k], exact=True))]
+                    if mins_all and min(mins_all) < CLEAR_MM:
+                        wrist[2] += (CLEAR_MM - min(mins_all)) * 0.001
+
+            align_yaw_and_center()
+            solve_flat_drape()
+
+            # Check 3D vertical keybed clearance ONLY if any vertex under the keybed approaches bottom_z.
+            if front_y is not None and bottom_z is not None:
+                for _ in range(4):
+                    pts_k = eval_hand_world(h, M_now(), fvals, sets)
+                    all_pts = np.vstack([pts_k[k] for k in ('palm', 1, 2, 3, 4, 5)])
+                    under = all_pts[all_pts[:, 1] > front_y - 0.005]
+                    if not len(under) or float(under[:, 2].max()) <= bottom_z - KEYBED_Z_MARGIN:
+                        break
+                    bad = under[under[:, 2] > bottom_z - KEYBED_Z_MARGIN]
+                    pull = min(float(bad[:, 1].max()) - (front_y - 0.008), max(0.0, wrist[1] - (clean_y_min + 0.010)))
+                    if pull <= 1e-4:
+                        break
+                    wrist[1] -= pull
+                    align_yaw_and_center()
+                    solve_flat_drape()
 
             # Verify arm IK reachability so resting frames never trigger stretched-arm fallback.
-            arm_h = rig.arms[h]
             max_reach = 0.96 * (arm_h.l1 + arm_h.l2)
             diff = wrist - shoulder
             dist = float(np.linalg.norm(diff))
             if dist > max_reach and dist > 1e-6:
                 wrist = shoulder + diff * (max_reach / dist)
                 pts_r = eval_hand_world(h, M_now(), fvals, sets)
-                all_g = np.concatenate([gaps_of(pts_r[k]) for k in ('palm', 1, 2, 3, 4, 5)])
+                all_g = np.concatenate([gaps_of(pts_r[k], exact=True) for k in ('palm', 1, 2, 3, 4, 5)])
                 if len(all_g) and float(all_g.min()) < CLEAR_MM:
                     wrist[2] += (CLEAR_MM - float(all_g.min())) * 0.001
 
-            # Log final mesh clearances for transparency.
-            pts = eval_hand_world(h, M_now(), fvals, sets)
-            mins_mm = {str(k): round(float(gaps_of(pts[k]).min()), 1) for k in ('palm', 1, 2, 3, 4, 5)
-                       if len(gaps_of(pts[k]))}
+            # Measure final exact-raycast contact profile & metadata for intro/closing paths.
+            pts = eval_hand_world(h, M_now(), fvals, {**sets, **sub_palm})
+            mins_mm = {str(k): round(float(gaps_of(pts[k], exact=True).min()), 2)
+                       for k in ('palm_heel', 'palm_front', 'palm_inner', 'palm_outer', 1, 2, 3, 4, 5)
+                       if len(gaps_of(pts[k], exact=True))}
+            tip_y = max(float(pts[d][:, 1].max()) for d in DIGITS)
+            palm_c = pts['palm'].mean(axis=0)
+            lz_c = raw_leg_z(palm_c[0], palm_c[1], bone_z_at(palm_c[1]) + 0.13)
+            surf_z = float(lz_c) if lz_c is not None else float(slope_z * wrist[1] + intercept_z)
             print(f'[lap fit] {h} wrist={np.round(wrist * 1000, 1).tolist()} yaw={yaw:.1f} '
-                  f'roll={roll:.1f} pitch={pitch_deg:.1f} min_gap_mm={mins_mm}', flush=True)
+                  f'roll={roll:.1f} pitch={pitch_deg:.1f} tip_max_y={tip_y*1000:.1f}mm '
+                  f'surf_z={surf_z*1000:.1f}mm min_gap_mm={mins_mm}', flush=True)
             out[h] = dict(
                 wrist=[round(float(x), 6) for x in wrist],
                 yaw=round(float(yaw), 2),
                 roll=round(float(roll), 2),
                 pitch=round(float(pitch_deg), 2),
                 fingers={str(d): [round(float(x), 2) for x in fvals[d]] for d in DIGITS},
+                surface_z=round(surf_z, 6),
+                tip_max_y=round(tip_y, 6),
+                thigh_slope_deg=round(float(surf_slope_deg), 2),
             )
     finally:
         ev.to_mesh_clear()

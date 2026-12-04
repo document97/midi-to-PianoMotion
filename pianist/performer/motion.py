@@ -222,24 +222,22 @@ LAP_FADE_SECONDS = .4            # the key-clearance / room corrections fade in 
 # Extra curl while the hand transits under the keybed and hovers there: the relaxed lap curl leaves the
 # fingertips grazing the key fronts' underside (they sit a few millimetres into the keys' plan view), so
 # the fingers tuck in like a hand really pulled out from under a piano, and unfold only on the approach.
-# Extra curl from lift-off to the reach (the user's 2026-11-17 spec): the moment the hand leaves the lap the
-# fingers' second joints (the middle joints) curl in as ONE group -- about 45-55 deg of natural tuck -- and
-# hold it all the way to the reach, where they open toward the playing curl as the hand goes to its keys.
-# The lap shape underneath carries ~10-16 deg (sideways, lift, knuckle, middle), so the tuck adds the rest.
-LAP_TUCK = {1: np.array([0., 0., 12., 24.], dtype=FLOAT),
-            2: np.array([0., 0., 16., 40.], dtype=FLOAT),
-            3: np.array([0., 0., 16., 40.], dtype=FLOAT),
-            4: np.array([0., 0., 16., 40.], dtype=FLOAT),
-            5: np.array([0., 0., 16., 40.], dtype=FLOAT)}
-LAP_TUCK_SECONDS = .30           # the group curl is in during the crisp lift (it starts at the draw's end)
-LAP_TUCK_MIN_LIFT = float(os.environ.get('PIANOMOTION_LAP_TUCK_LIFT') or .075)
-                                 # m: the curl waits until the wrist has risen this far off the lap. Curling while
-                                 # the palm still lies on the thigh drives the fingertips down into the leg (measured
-                                 # on the development hand: a full curl at 5 mm lift sank the pads 7.4 mm; at ~30 mm
-                                 # it cleared). Geometric, not a clock: any hand leaving any lap must clear it before
-                                 # it folds. A model with longer fingers needs more: the shipped 75 mm came from a
-                                 # body whose fingers are ~40 % longer than the development hand's, where 28 mm still
-                                 # buried the opening thumb 13.7 mm into the thigh. Override per model.
+# Natural gravity-driven flexion as the hand lifts off the thigh (sideways, MCP lift, PIP, DIP in deg):
+# instead of lifting stiffly like a flat shovel, the fingers relax under gravity as soon as the wrist rises
+# off the thigh. Flexion is largest at the MCP knuckle (negative swing_lift) and cascades non-uniformly from
+# index (most open) to pinky (most relaxed), matching the human hand's physiological resting cascade.
+LAP_TUCK = {1: np.array([0.,  -6.,  6.,  4.], dtype=FLOAT),
+            2: np.array([0., -14., 10.,  6.], dtype=FLOAT),
+            3: np.array([0., -18., 13.,  8.], dtype=FLOAT),
+            4: np.array([0., -22., 16., 10.], dtype=FLOAT),
+            5: np.array([0., -26., 19., 12.], dtype=FLOAT)}
+LAP_TUCK_SECONDS = .38           # smooth duration for the gravity cascade to develop once lift begins
+LAP_TUCK_MIN_LIFT = float(os.environ.get('PIANOMOTION_LAP_TUCK_LIFT') or .010)
+                                 # m above the sloped thigh surface where gravity flexion begins (early enough
+                                 # that fingers soften as the hand peels off the leg rather than lifting rigid).
+LAP_TUCK_FULL_LIFT = float(os.environ.get('PIANOMOTION_LAP_TUCK_FULL_LIFT') or .065)
+                                 # m above the sloped thigh surface where full gravity flexion is permitted
+                                 # (gradually caps curl while low so fingertips never dip back into the thigh).
 FLOOR_RAMP = .015                # the key floor phases in over a stroke: lowered this much at the key (m)
 SPACING_SHARE = .85              # free fingers keep this share of the relaxed fingertip spacing from their neighbours
 SPACING_SOFTNESS = .002          # smooth maximum width (m)
@@ -479,7 +477,8 @@ OUTRO_UNFOLD_SECONDS = .80     # ... and open again over the last stretch onto t
 OUTRO_UNFOLD_CLEAR = .025      # the fingers are fully open by the time the wrist is this far above the lap (m)
 
 
-def outro_path(v_from, rest, t0, side=1., lift=OUTRO_LIFT, apex=OUTRO_APEX, land=None, crest=None):
+def outro_path(v_from, rest, t0, side=1., lift=OUTRO_LIFT, apex=OUTRO_APEX, land=None, crest=None,
+               min_clear=0., slope_rise=0.):
     """One continuous wrist track from the last playing hold ``v_from`` back to the lap ``rest``.
 
     Space: a C2 spline through lifted / pulled-back / descending / brush waypoints, sampled by arc length.
@@ -487,9 +486,9 @@ def outro_path(v_from, rest, t0, side=1., lift=OUTRO_LIFT, apex=OUTRO_APEX, land
     broad crest, then a long decay -- so the hand is already slow 3-5 cm above the thigh, touches, slides
     a centimetre and stops, without ever coming to rest in the middle of the return.
 
-    ``crest`` (0..1, the fraction of the time the speed peaks at) defaults to a fraction of where the apex
-    falls along the path: a hand already over the lap reaches it a quarter of the way in, and a crest fixed
-    at the usual .27 of the time lands in the descent, so the hand accelerates into the drop.
+    ``min_clear`` (m) guarantees the descent stays behind the keybed front edge before sliding forward into
+    ``land`` (symmetric to the intro's draw-out from under the keybed). ``slope_rise`` (= max(0, -tan(thigh_slope)))
+    elevates waypoints behind ``land`` along the rising thigh surface so the hand never clips the leg.
     """
     from scipy.interpolate import CubicSpline
     a = np.asarray(v_from, dtype=FLOAT).copy()
@@ -497,9 +496,11 @@ def outro_path(v_from, rest, t0, side=1., lift=OUTRO_LIFT, apex=OUTRO_APEX, land
     land = r if land is None else np.asarray(land, dtype=FLOAT).copy()
     # A hand that is already over the lap needs no long clear corridor: pulling it forward only to bring it
     # back reads as a detour (the left hand's last chord sits 3 cm from its lap rest, the right's 37 cm
-    # away). Scale the corridor by how far the hand actually has to travel.
+    # away). Scale the corridor by how far the hand actually has to travel, while always staying behind any
+    # keybed overhang (``min_clear``) so the hand descends outside the keybed before gliding onto the thigh.
     reach = float(np.linalg.norm(land - a))
-    clear = OUTRO_CLEAR * float(np.clip(reach / .30, .45, 1.))
+    clear = max(OUTRO_CLEAR * float(np.clip(reach / .30, .45, 1.)), float(min_clear))
+    slope_rise = max(0., float(slope_rise))
     # 1. Straight up-and-back off the keys first: the palm is about to droop, the fingertips must clear
     #    the key fronts before the hand travels (the same high corridor the intro uses in reverse).
     p_up = a.copy()
@@ -511,16 +512,18 @@ def outro_path(v_from, rest, t0, side=1., lift=OUTRO_LIFT, apex=OUTRO_APEX, land
     p_back[0] += side * clear * .5
     p_back[1] -= clear
     p_back[2] = max(a[2], land[2]) + apex
-    # 3. Descend in that clear corridor to just above the lap ...
+    # 3. Descend in that clear corridor to just above the thigh (staying behind front_y until below bottom_z)...
+    dy_down = max(clear * .8, float(min_clear))
     p_down = land.copy()
     p_down[0] += side * clear * .35
-    p_down[1] -= clear * .8
-    p_down[2] = land[2] + .012
-    # 4. ... touch a centimetre or so toward the knee, then slide back along the thigh onto the settled
-    #    place. The brush is the first contact; the last leg is a slow slide, not another descent.
+    p_down[1] -= dy_down
+    p_down[2] = land[2] + dy_down * slope_rise + .015
+    # 4. ... touch gently on the thigh behind the settled place, then glide forward down the thigh slope
+    #    into ``land`` (mirror of the intro's draw-out from under the keybed).
+    dy_brush = max(OUTRO_LAND_SLIDE, float(min_clear) * .5)
     p_brush = land.copy()
-    p_brush[1] -= OUTRO_LAND_SLIDE
-    p_brush[2] = land[2] + .007
+    p_brush[1] -= dy_brush
+    p_brush[2] = land[2] + dy_brush * slope_rise + .006
     pts = [a, p_up, p_back, p_down, p_brush, land]
     points = np.asarray(pts, dtype=float)
     # Round the interior corners (a spline through sharp waypoints trades a stop for a steering jerk).
@@ -579,7 +582,7 @@ def outro_path(v_from, rest, t0, side=1., lift=OUTRO_LIFT, apex=OUTRO_APEX, land
     return [(float(t), spatial(float(np.interp(s, arc, u))), 0.) for t, s in zip(sample_t[1:], sample_s[1:])]
 
 
-def lap_arrival(path, rest, clear=OUTRO_UNFOLD_CLEAR):
+def lap_arrival(path, rest, clear=OUTRO_UNFOLD_CLEAR, slope_rise=0.):
     """When the closing wrist first comes within ``clear`` of the lap's height (``rest`` is its landing vector).
 
     The return curve touches the thigh a centimetre or two above the settled place -- the last stretch is a
@@ -593,11 +596,15 @@ def lap_arrival(path, rest, clear=OUTRO_UNFOLD_CLEAR):
     if t0 is None or t1 is None or t1 <= t0:
         return None
     rest = np.asarray(rest, dtype=float)
+    slope_rise = max(0., float(slope_rise))
     ts = np.linspace(t0, t1, 241)
-    z = np.array([path(t)[2] for t in ts], dtype=float)
+    pts = np.array([path(t) for t in ts], dtype=float)
+    z = pts[:, 2]
+    y = pts[:, 1]
     # Scan only after the return's highest point so a low keyboard / high thigh cannot match at t0.
     apex = int(np.argmax(z))
-    below = np.nonzero(z[apex:] <= rest[2] + clear)[0]
+    leg_z = rest[2] + np.maximum(0., rest[1] - y[apex:]) * slope_rise
+    below = np.nonzero(z[apex:] <= leg_z + clear)[0]
     return float(ts[apex + below[0]]) if len(below) else None
 
 
@@ -1026,7 +1033,8 @@ def chunked(A, b, lo, hi, x0=None, dirty=None):
 
 
 def wrist_path(anchors, notes, strokes, rest, duration, t_start=0., leave_override=None, land_override=None,
-               quiet=False, outro_start=None, outro_variant=0.):
+               quiet=False, outro_start=None, outro_variant=0., draw_back_min=0., thigh_slope_rise=0.,
+               keybed_bottom_z=None):
     """``anchors`` of one hand (with poses and their depth families, pipeline.depth_family; without: held in place).
     ``t_start``: the video's first moment in this path's own time. ``leave_override`` / ``land_override`` put the
     opening hand(s) on the shared intro (one breath, a quick lift, a short pause, a slow reach and a slow press);
@@ -1074,7 +1082,11 @@ def wrist_path(anchors, notes, strokes, rest, duration, t_start=0., leave_overri
             json.dump(dict(grid=[[float(t), float(v[0])] for t, v in zip(times, values)
                                  if abs(t - win) < 0.7][::2]), f)
     scale = min(1., (land - leave) / trip)
-    draw_t = REST_DRAW_T * scale
+    slope_rise = max(0., float(thigh_slope_rise))
+    # Pull far enough back along the thigh so the fingertips completely exit from under the keybed front edge
+    # BEFORE the wrist lifts up. Capped conservatively so the upper arm stays comfortably within backward reach.
+    draw_back = min(.115, max(REST_DRAW_BACK, float(draw_back_min)))
+    draw_t = REST_DRAW_T * scale * min(1.4, max(1.0, draw_back / .055))
     poke_t = REST_POKE_T * scale
     lift_t = draw_t + poke_t
     seat_t = REST_SEAT_T * scale
@@ -1083,12 +1095,13 @@ def wrist_path(anchors, notes, strokes, rest, duration, t_start=0., leave_overri
     # "手腕卸力去让手掌朝放平的方向在空中下落，去找琴键"). The slack after it becomes a still POISE, and
     # the seat keeps ending exactly on the first note.
     if quiet:
-        # the late hand's quiet approach (the user's pick: a simplified, hushed move): no flat draw, no
-        # chest-high poke, no tilt beat -- ONE calm eased arc off the lap to its keys, a still beat above
-        # them, then the same gentle seat. The palm hangs while the hand is low, flattens mid-arc.
+        # the late hand's quiet approach (the user's pick: a simplified, hushed move): still slides cleanly
+        # out from under the keybed along the thigh before lifting, then ONE calm eased arc off the lap to
+        # its keys, a still beat above them, then the same gentle seat (no chest-high poke or tilt beat).
         seat_start = land - seat_t
         reach_end = max(seat_start - REST_QUIET_POISE_T, leave + .9)
-        tilt_end = draw_end = lift_end = leave + (reach_end - leave) * REST_QUIET_FLAT_AT
+        draw_end = leave + draw_t
+        tilt_end = lift_end = max(draw_end + .25, leave + (reach_end - leave) * REST_QUIET_FLAT_AT)
     else:
         draw_end = leave + draw_t
         lift_end = leave + lift_t
@@ -1099,21 +1112,18 @@ def wrist_path(anchors, notes, strokes, rest, duration, t_start=0., leave_overri
         tilt_end = lift_end + fall_t * .28       # the tension peaks early in the fall; then the palm falls out
         reach_end = lift_end + fall_t
     side = 1. if anchors[0].hand == 'R' else -1.
-    # The flat draw: the upper arm carries the whole hand BACK toward the body, the fingertips sliding along
-    # the lap surface (the wrist barely rises -- the thigh simply gets thicker toward the hip); the elbow
-    # swings back with it and splays outward a hair, leaving room to adduct when the forearm pokes up.
+    lift_z_floor = REST_LIFT_MID_Z if keybed_bottom_z is None else max(REST_LIFT_MID_Z, float(keybed_bottom_z) + .095)
+    # The flat draw: the upper arm carries the whole hand BACK toward the body along the thigh surface so
+    # the fingertips leave the keybed overhang before any vertical lift; the wrist follows the thigh's slope.
     p_draw = rest.copy()
     p_draw[0] += side * REST_DRAW_OUT
-    p_draw[1] -= REST_DRAW_BACK
-    p_draw[2] += REST_DRAW_UP
-    # The hand is carried off the lap and rises along ONE ARC toward the keys: the draw ends behind the
-    # rest, the lift curves gently forward as it rises (the elbow drifts back-then-forward a few mm, never
-    # swings), and the poke tops out just behind the lap rest -- the forward travel belongs to the hover's
-    # creep and the reach after it, which keeps the last stretch to the first note a clear ~6 cm.
+    p_draw[1] -= draw_back
+    p_draw[2] += max(REST_DRAW_UP, draw_back * slope_rise + .012)
+    # Once clear of the keybed front edge, the wrist lifts straight UP at that cleared y before sailing forward.
     p_lift = rest.copy()
     p_lift[0] += side * REST_DRAW_OUT * .4
-    p_lift[1] -= REST_DRAW_BACK * .5
-    p_lift[2] = max(REST_LIFT_MID_Z, p_draw[2] + .035)
+    p_lift[1] -= draw_back
+    p_lift[2] = max(lift_z_floor, p_draw[2] + .040)
     # The wrist the playing solve actually HOLDS once this hand's intro is over: its depth family settles
     # where the first figure wants it, up to a couple of centimetres off the anchor's raw pose. Seating the
     # hand on anything else means a one-frame yank at the handover (the hand arrives, then jumps to where
@@ -1122,7 +1132,7 @@ def wrist_path(anchors, notes, strokes, rest, duration, t_start=0., leave_overri
                     dtype=FLOAT)
     p_poke = rest.copy()
     p_poke[0] += (hold[0] - rest[0]) * REST_HOVER_OUT
-    p_poke[1] -= REST_POKE_FWD
+    p_poke[1] -= max(REST_POKE_FWD, draw_back * .70)
     p_poke[2] = max(REST_HOVER_HEIGHT, p_lift[2] + .045)
     p_reach = hold.copy()
     p_reach[:3] += np.asarray(REST_REACH_FROM_KEY, dtype=FLOAT)
@@ -1222,19 +1232,20 @@ def wrist_path(anchors, notes, strokes, rest, duration, t_start=0., leave_overri
 
     knots = [(min(0., leave - 1e-3), rest, 0.), (leave, rest, 0.)]
     if quiet:
-        # ONE calm curve: clearance pull, climb, high sail and the tiny seat all share the same spatial
-        # spline and clock. The palm still flattens by the apex; there is no draw dwell or tilt beat.
+        # ONE calm curve: draw cleanly out from under the keybed along the thigh, then lift, high sail,
+        # and the tiny seat all share the same spatial spline and clock (no chest-high poke or tilt beat).
+        q_clear = min(.115, max(REST_QUIET_CLEAR, float(draw_back_min)))
         p_off = rest.copy()
         p_off[0] += side * REST_DRAW_OUT * .4
-        p_off[1] -= REST_QUIET_CLEAR
-        p_off[2] += .018
+        p_off[1] -= q_clear
+        p_off[2] += max(.018, q_clear * slope_rise + .012)
         p_up = rest.copy()
         p_up[0] += side * REST_DRAW_OUT * .6
-        p_up[1] -= REST_QUIET_CLEAR + .004
-        p_up[2] = max(REST_LIFT_MID_Z, p_off[2] + .035)
+        p_up[1] -= q_clear
+        p_up[2] = max(lift_z_floor, p_off[2] + .040)
         p_top = rest.copy()
         p_top[0] += side * REST_DRAW_OUT * .8
-        p_top[1] -= REST_QUIET_CLEAR + .004
+        p_top[1] -= max(REST_QUIET_CLEAR, q_clear * .75)
         p_top[2] = max(REST_QUIET_APEX, p_up[2] + .035)
         pts = [rest, p_off, p_up, p_top]
         for x in np.linspace(0., 1., 11)[1:-1]:
@@ -1248,10 +1259,9 @@ def wrist_path(anchors, notes, strokes, rest, duration, t_start=0., leave_overri
         # Draw, lift, poke, sail, near-poise and seat are ONE gesture. In particular the poke no longer
         # brakes to zero: its tension is communicated by the palm, while the wrist keeps travelling.
         pts = [rest, p_draw, p_lift] + p_fall_pts + [p_press]
-    phases = [(p_top, tilt_end)] if quiet else [(p_draw, draw_end), (p_poke, lift_end)]
+    phases = [(p_off, draw_end), (p_top, tilt_end)] if quiet else [(p_draw, draw_end), (p_poke, lift_end)]
     knots += continuous_intro(pts, phases)
     if quiet:
-        draw_end = leave                    # the quiet hand starts peeling at lift-off, not at its apex
         lift_end = tilt_end
     if settle > land + 1e-6:
         knots.append((settle, hold, 0.))        # this hand's first stroke comes later: wait on its key
@@ -1296,7 +1306,8 @@ def wrist_path(anchors, notes, strokes, rest, duration, t_start=0., leave_overri
     # a millimetre of landing offset used to be spread over the idle tail after the gesture; with the
     # longer return that tail is short, and the leftover slid the settled hand 4 mm at the very end.
     land_pos = np.asarray(rest, dtype=FLOAT).copy()
-    knots += outro_path(close_from, rest, close_start, side, lift=lift, apex=apex, land=land_pos)
+    knots += outro_path(close_from, rest, close_start, side, lift=lift, apex=apex, land=land_pos,
+                        min_clear=min(.115, float(draw_back_min)), slope_rise=slope_rise)
     arrived = close_start + OUTRO_T
     if arrived < duration:
         knots.append((duration, rest, 0.))
@@ -1468,8 +1479,9 @@ class FingerTrack:
         self.rest_start = None          # the hover's end: past it the fingers ease into the first note's shape
         self.rest_back = None           # the last keypose + a beat: after it the fingers ease back onto the lap
         self.rest_end = None            # closing: past this the hand rests on the lap (spacing skipped again)
-        self.tuck = None                # LAP_TUCK: the extra curl while transiting under the keybed
-        self.rest_tuck = None           # the leave time: the tuck curls in from here until ``rest_start``
+        self.tuck = None                # LAP_TUCK: gravity-driven MCP/PIP/DIP cascade as the hand lifts off the lap
+        self.rest_tuck = None           # when the gravity cascade begins
+        self.tuck_curve = None          # optional (times, weights) height-capped curve so low hands never clip thigh
         self.outro_end = None           # closing gesture: the fingers are back on the lap by this time
         self.outro_touch = None         # ... and the wrist first touches the thigh this much earlier (lap_arrival)
         self.outro_gathered = None      # closing-only compact curl; never changes the opener's LAP_TUCK
@@ -1531,10 +1543,13 @@ class FingerTrack:
         return None
 
     def lap_shape(self, t):
-        """The lap rest's shape at ``t``: the relaxed curl, plus the transit tuck once the hand leaves."""
+        """The lap rest's shape at ``t``: flat on the thigh, then a gravity-driven cascade as the hand lifts."""
         v = self.rest
         if self.tuck is not None and self.rest_tuck is not None and t > self.rest_tuck:
             w = ease(min((t - self.rest_tuck) / LAP_TUCK_SECONDS, 1.))
+            if self.tuck_curve is not None:
+                ct, cw = self.tuck_curve
+                w = min(w, float(np.interp(t, ct, cw)))
             v = v + self.tuck * w
         return v
 
@@ -2360,15 +2375,12 @@ def frame_hand(t, path, tracks, notes, waypoints, solver, ik, depths=None, previ
             if previous is not None:
                 previous[d] = (s.note, values[d])
         error = max(error, e)
-    # The smooth corrections were sampled on other shapes (a neighbouring sample held, a stroke's curl):
-    # added to this one they may pass the joint limits.
-    fingers = solver.rig.fingers[solver.hand]
-    values = {d: np.clip(v, fingers[d].lower, fingers[d].upper) for d, v in values.items()}
     # The lap rest skips the finger spacing entirely: the fingers sit relaxed on the thigh (the spacing's
     # key clearance and neighbour gaps both read the hand under the keybed and would curl it back up). At both
     # ends of the piece -- before the first stroke and after the closing gesture lands -- the hand is at rest,
     # so the two gates must bracket the playing exactly alike (the user's spec: land as the intro began).
     # Aggregate rest gates across all active digits (not only digit 1 / thumb).
+    fingers = solver.rig.fingers[solver.hand]
     t0 = tracks[DIGITS[0]]
     active_starts = [tracks[d].rest_start for d in DIGITS if tracks[d].strokes and tracks[d].rest_start is not None]
     if not active_starts:
@@ -2377,7 +2389,16 @@ def frame_hand(t, path, tracks, notes, waypoints, solver, ik, depths=None, previ
     rest_ends = [tracks[d].rest_end for d in DIGITS if tracks[d].rest_end is not None]
     rest_end = min(rest_ends) if rest_ends else None
     if (rest_start is not None and t <= rest_start) or (rest_end is not None and t >= rest_end):
-        return vector, values, error
+        # At rest on the lap, fingers lie softly extended without the playing-only LAST_JOINT_MIN (14 deg) hook.
+        rest_clipped = {}
+        for d, v in values.items():
+            lo = fingers[d].lower.copy()
+            lo[2:] = np.minimum(lo[2:], 0.)
+            rest_clipped[d] = np.clip(v, lo, fingers[d].upper)
+        return vector, rest_clipped, error
+    # The smooth corrections were sampled on other shapes (a neighbouring sample held, a stroke's curl):
+    # added to this one they may pass the joint limits.
+    values = {d: np.clip(v, fingers[d].lower, fingers[d].upper) for d, v in values.items()}
     room = ik.spacing.make_room(values, {d: give_way(tracks[d].stroke(t), t) for d in DIGITS})
     if apply_room:
         for d in DIGITS:

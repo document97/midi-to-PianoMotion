@@ -634,8 +634,11 @@ def _frames(times):
             path_h = _ctx['paths'][h]
             t_rest = float(path_h.times[-1])
             rest_v = np.asarray(path_h(t_rest), dtype=float)
-            rest_values = {d: np.clip(np.asarray(tracks[h][d].rest, dtype=float),
-                                      rig.fingers[h][d].lower, rig.fingers[h][d].upper) for d in DIGITS}
+            rest_values = {}
+            for d in DIGITS:
+                lo_r = rig.fingers[h][d].lower.copy()
+                lo_r[2:] = np.minimum(lo_r[2:], 0.)
+                rest_values[d] = np.clip(np.asarray(tracks[h][d].rest, dtype=float), lo_r, rig.fingers[h][d].upper)
             # the SAME arm the frame stage builds: the elbow swing and the torso's shoulder frame move the
             # hand's own frame a millimetre or two, and the reference must not carry that as penetration
             pre_r = None if _ctx['torso'] is None else _ctx['torso'].pose(t_rest)[1].get(h)
@@ -798,9 +801,13 @@ def _frames(times):
                     de, top, pitch_t, pitch_v = intro_pitch[h]
                     pitch = rest_pitch[h] if t < de else float(np.interp(t, pitch_t, pitch_v))
                     if de < t < top:             # low-hand peel: clearance has priority over the ideal curve
-                        z = float(path_h(t)[2])
-                        free = math.degrees(math.asin(min(1., max(0., (z - PEEL_SKIN - .004) / PEEL_REACH))))
-                        pitch = max(pitch, -free)
+                        v_now = path_h(t)
+                        rest_v0 = path_h(leave_h)
+                        slope_h = (_ctx.get('lap_slope_rise') or {}).get(h, 0.0)
+                        dy_back = max(0.0, float(rest_v0[1]) - float(v_now[1]))
+                        z_clear = max(0.0, float(v_now[2]) - (float(rest_v0[2]) + dy_back * slope_h))
+                        free = math.degrees(math.asin(min(1., z_clear / PEEL_REACH)))
+                        pitch = max(pitch, rest_pitch[h] - free)
             # A hand that never plays keeps its resting palm (no intro and no outro curve: neither leave_h
             # nor outro_pitch exists for it). Set the SAME value used below by arm.pose, so the recorded
             # pitch and the mesh agree (native_check's pad difference stays at its normal baseline).
@@ -1309,19 +1316,31 @@ def run(args):
         orientation[0] += REST_YAW * (1. if h == 'R' else -1.)
         rest[h] = np.r_[wrist, orientation]
     lap_pitch = {h: LAP_PITCH for h in 'LR'}
+    lap_slope_rise = {h: 0.0 for h in 'LR'}
+    draw_back_min = {h: 0.0 for h in 'LR'}
+    pc_bed = rig.data.get('piano_clearance') or {}
+    bed_front_y = pc_bed.get('front_y')
+    bed_bottom_z = pc_bed.get('bottom_z')
     if LAP_CONTACT:
         # The lap point is a point on the thigh, and the hand laid flat on it neither fits the slope nor stays out
         # of it: the little finger sinks, the index finger hangs. The fitted place and finger shape (lap_contact,
         # measured on this seat) put every pad on the leg.
-        from .lap_contact import place, pitch as lap_pitch_of
+        from .lap_contact import place, pitch as lap_pitch_of, tip_max_y as lap_tip_y_of, thigh_slope_deg as lap_slope_of
         for h in 'LR':
             place(rest, h, rig)
             # The palm's own plane. LAP_PITCH is the development body's flat lap; a body whose thigh falls
             # toward the knee needs its own angle, or the hand touches at the wrist and lifts at the fingers.
             lap_pitch[h] = float(lap_pitch_of(h, rig))
-        print('[lap contact] wrist %s roll %s' % (
+            s_deg = float(lap_slope_of(h, rig, default=0.0))
+            lap_slope_rise[h] = max(0.0, -math.tan(math.radians(s_deg)))
+            tip_y = lap_tip_y_of(h, rig)
+            if tip_y is not None and bed_front_y is not None:
+                # Draw the resting fingertips cleanly behind the keybed front edge (>= 15 mm) before lifting.
+                draw_back_min[h] = max(0.0, float(tip_y) - (float(bed_front_y) - 0.015))
+        print('[lap contact] wrist %s roll %s draw_min_mm %s' % (
             {h: [round(float(v) * 1000., 1) for v in rest[h][:3] - np.array(rig.data['hands'][h]['lap'], dtype=float)]
-             for h in 'LR'}, {h: round(float(rest[h][4]), 1) for h in 'LR'}), flush=True)
+             for h in 'LR'}, {h: round(float(rest[h][4]), 1) for h in 'LR'},
+            {h: round(draw_back_min[h] * 1000., 1) for h in 'LR'}), flush=True)
     hand_notes = {h: {k: n for k, n in notes.items() if n.hand == h} for h in 'LR'}
 
     def closing_starts():
@@ -1376,7 +1395,9 @@ def run(args):
             lv, ld, quiet = hand_overrides(h)
             out[h] = wrist_path([a for a in anchors if a.hand == h], hand_notes[h], stroke_of, rest[h], duration, -intro,
                                 leave_override=lv, land_override=ld, quiet=quiet,
-                                outro_start=starts.get(h), outro_variant=variants.get(h, 0.))
+                                outro_start=starts.get(h), outro_variant=variants.get(h, 0.),
+                                draw_back_min=draw_back_min[h], thigh_slope_rise=lap_slope_rise[h],
+                                keybed_bottom_z=bed_bottom_z)
         print('[closing] starts %s' % {h: round(starts[h], 2) for h in starts}, flush=True)
         print(f'[wrist solve] serial {time.perf_counter() - t_p:.1f}s ({len(anchors)} anchors)', flush=True)
         return out
@@ -1517,7 +1538,7 @@ def run(args):
     for n in notes.values():
         by_pitch.setdefault(n.pitch, []).append(n)
     context = dict(base, paths=paths, waypoints=waypoints, torso_rows=(torso_rows, first, last, reach_rows),
-                   by_pitch=by_pitch, lap_pitch=lap_pitch)
+                   by_pitch=by_pitch, lap_pitch=lap_pitch, lap_slope_rise=lap_slope_rise)
 
     # The closing gesture returns the seat to its opening place once the LAST playing hand begins its return
     # (never earlier: if one hand finishes long before the other, the seat stays with the soloing hand).
@@ -1712,7 +1733,8 @@ def run(args):
     # Always compute when the closing wrist reaches the thigh (even if elbow_swing is None or REAIM_OFF=1).
     for h in 'LR':
         if getattr(paths[h], 'trip_outro_land', None) is not None:
-            paths[h].trip_outro_touch = lap_arrival(paths[h], paths[h](float(paths[h].times[-1])))
+            paths[h].trip_outro_touch = lap_arrival(paths[h], paths[h](float(paths[h].times[-1])),
+                                                    slope_rise=lap_slope_rise[h])
 
     # 4.7 finger keyposes on the settled wrists
     t0 = time.perf_counter()
@@ -1722,33 +1744,44 @@ def run(args):
             tracks[h][d] = track
     # the lap rest's relaxed shape: held from the first frame to the hover's end, eased into the first note's
     # shape across the approach, and eased back onto after the piece's last keypose (the fingers on the return)
-    from .motion import LAP_FINGERS, LAP_TUCK, LAP_TUCK_MIN_LIFT
+    from .motion import LAP_FINGERS, LAP_TUCK, LAP_TUCK_MIN_LIFT, LAP_TUCK_FULL_LIFT, ease as _ease
     from .lap_contact import shape as lap_shape
     for h in 'LR':
         leave = getattr(paths[h], 'trip_leave', None)
         lap = lap_shape(h, rig) if LAP_CONTACT else {d: LAP_FINGERS[d] for d in DIGITS}
+        # Precompute a single height-capped gravity-flexion envelope for this hand: begins softly as soon as
+        # the wrist rises LAP_TUCK_MIN_LIFT (~10 mm) above the sloped thigh and caps proportionally to height
+        # up to LAP_TUCK_FULL_LIFT (~65 mm), so fingers soften immediately on lift without ever dipping into
+        # the thigh during the flat draw or early peel.
+        path_h = paths[h]
+        rest_tuck_h = _pick_time(path_h, 'trip_draw_end', leave)
+        tuck_curve_h = None
+        if leave is not None:
+            v0_tuck = np.asarray(path_h(leave), FLOAT)
+            y0_t, z0_t = float(v0_tuck[1]), float(v0_tuck[2])
+            slope_h = lap_slope_rise[h]
+            t_hi = getattr(path_h, 'trip_lift_end', None)
+            t_hi = float(t_hi) if t_hi is not None else float(leave) + 2.0
+            ts_grid = np.linspace(float(leave), max(t_hi, float(leave) + 0.1), 161)
+            z_ab = np.array([
+                float(np.asarray(path_h(ts), FLOAT)[2]) - (z0_t + max(0.0, y0_t - float(np.asarray(path_h(ts), FLOAT)[1])) * slope_h)
+                for ts in ts_grid
+            ], dtype=FLOAT)
+            span = max(LAP_TUCK_FULL_LIFT - LAP_TUCK_MIN_LIFT, 1e-3)
+            # Monotone envelope: once lifted, fingers keep their natural gravity cascade through the reach.
+            w_cap = np.maximum.accumulate(np.array([
+                _ease(float(np.clip((z - LAP_TUCK_MIN_LIFT) / span, 0.0, 1.0))) for z in z_ab
+            ], dtype=FLOAT))
+            above = np.nonzero(z_ab >= LAP_TUCK_MIN_LIFT)[0]
+            if len(above):
+                rest_tuck_h = float(ts_grid[above[0]])
+            tuck_curve_h = (ts_grid, w_cap)
         for d in DIGITS:
             track = tracks[h][d]
             track.rest = np.array(lap[d], dtype=float)
             track.tuck = LAP_TUCK[d].copy()
-            # The curl starts only once the wrist has risen clear of the thigh. Starting it at the draw's end
-            # (the old ``trip_draw_end``) curled the fingers while the palm still lay on the leg, driving the
-            # pads into the thigh (canonpd: 7.4 mm at a 5 mm lift). Find the first time the path's z clears the
-            # lap by LAP_TUCK_MIN_LIFT -- a geometric gate, the same for any piece. Falls back to the draw's
-            # end when the path is already clear there or carries no usable rise.
-            rest_tuck = _pick_time(paths[h], 'trip_draw_end', leave)
-            path_h = paths[h]
-            z0 = float(np.asarray(path_h(leave if leave is not None else rest_tuck), FLOAT)[2]) \
-                if (leave is not None or rest_tuck is not None) else None
-            if z0 is not None:
-                t_scan, t_end = float(leave if leave is not None else rest_tuck), getattr(paths[h], 'trip_lift_end', None)
-                t_end = t_end if t_end is not None else t_scan + 2.
-                while t_scan < t_end:
-                    if float(np.asarray(path_h(t_scan), FLOAT)[2]) - z0 >= LAP_TUCK_MIN_LIFT:
-                        break
-                    t_scan += 1. / 240.
-                rest_tuck = max(rest_tuck, t_scan)
-            track.rest_tuck = rest_tuck
+            track.rest_tuck = rest_tuck_h
+            track.tuck_curve = tuck_curve_h
             end = track.strokes[0].hover if track.strokes else (track.keyposes[0].time if len(track.keyposes) else None)
             if end is not None:
                 # the fingers keep the tuck until just before their OWN first stroke: the keyposes scheduled
