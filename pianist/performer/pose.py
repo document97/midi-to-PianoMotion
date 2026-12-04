@@ -110,20 +110,20 @@ class KeyRegions:
 
     def __init__(self, keyboard):
         self.keys = {int(p): k for p, k in keyboard.items()}
-        self.black_front = min(k['bounds_min'][1] for k in self.keys.values() if self._black(k))
+        self.black_front = min(k['bounds_min'][1] for p, k in self.keys.items() if self._black(p))
         self.rows = {p: self._region(p) for p in self.keys}
 
     @staticmethod
-    def _black(k):
-        return k['bounds_min'][1] > -.025
+    def _black(pitch):
+        return (int(pitch) % 12) in (1, 3, 6, 8, 10)
 
     def is_black(self, pitch):
-        return self._black(self.keys[pitch])
+        return self._black(pitch)
 
     def _region(self, p):
         k = self.keys[p]
         lo, hi = k['bounds_min'], k['bounds_max']
-        if self._black(k):
+        if self._black(p):
             wide = narrow = (lo[0] + X_MARGIN, hi[0] - X_MARGIN)
             return dict(top=hi[2], wide=wide, narrow=narrow, split=lo[1], y=(lo[1] + Y_FRONT_MARGIN, lo[1] + BLACK_DEPTH_REACH))
         # The rig's fingertips are wider than a white key's part between two black keys, so white

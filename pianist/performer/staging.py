@@ -29,6 +29,7 @@ PEDAL_DEPTH = float(os.environ.get('PIANOMOTION_PEDAL_DEPTH') or PEDAL_DEPTH_TAR
 PIANO_DAMPER = os.environ.get('PIANOMOTION_DAMPER') or 'piano_part_034'   # the grand's right pedal
 FLOOR = os.environ.get('PIANOMOTION_FLOOR') or 'floor'                     # top of the floor; 0 without one
 BENCH_SEAT = os.environ.get('PIANOMOTION_BENCH') or 'bench_seat'
+BENCH_LEGS = tuple(s.strip() for s in os.environ.get('PIANOMOTION_BENCH_LEGS', '').split(',') if s.strip())
 # The seating script drops the leg IK constraints, so the IK target bones drive nothing. The legs are placed here
 # by an analytic two-bone solve that writes FK rotations straight onto the thigh/shin/foot bones; the mesh is
 # skinned to the matching 足D/ひざD/足首D bones, which follow those rotations through their own constraint chain.
@@ -66,7 +67,10 @@ def fit_bench(skin):
         world = seat.matrix_world.copy()
         world.translation.z -= drop
         seat.matrix_world = world
-        for leg in [o for o in bpy.data.objects if o.name.startswith('bench_leg') and o.type == 'MESH']:
+        legs = ([bpy.data.objects[n] for n in BENCH_LEGS if n in bpy.data.objects and bpy.data.objects[n].type == 'MESH']
+                if BENCH_LEGS else
+                [o for o in bpy.data.objects if o.name.startswith('bench_leg') and o.type == 'MESH'])
+        for leg in legs:
             leg.data = leg.data.copy()
             world = leg.matrix_world
             points = [world @ v.co for v in leg.data.vertices]
@@ -300,6 +304,67 @@ def _pitch_foot(arm, skin, h, target_dz, regions, cum_deg, iters=10):
     return boot_contacts(arm, skin, regions)[h], cum_deg
 
 
+LEFT_OBSTACLE_MARGIN = .015    # m minimum horizontal clearance between resting left foot and piano/lyre meshes
+
+
+def _floor_obstacles(arm, skin, floor):
+    """World-space bounding boxes (lo, hi) of static scene meshes (piano lyre, pedals, legs, etc.) occupying
+    the foot height band above ``floor`` — excluding the character skin, floor, and bench objects."""
+    skip = {skin.name, FLOOR, BENCH_SEAT, *BENCH_LEGS}
+    out = []
+    for ob in bpy.data.objects:
+        if ob.type != 'MESH' or ob.hide_render or ob.name in skip:
+            continue
+        if not BENCH_LEGS and ob.name.startswith('bench_leg'):
+            continue
+        if any(m.type == 'ARMATURE' and m.object is arm for m in ob.modifiers):
+            continue
+        cs = np.array([list(ob.matrix_world @ Vector(c)) for c in ob.bound_box], float)
+        lo, hi = cs.min(0), cs.max(0)
+        # Only obstacles in the foot/shin collision height band above the floor (ignore floor slabs & keybed tops)
+        if lo[2] >= floor + .22 or hi[2] <= floor + .005:
+            continue
+        # Ignore giant room enclosures spanning behind the player (e.g. walls/carpets)
+        if (hi[0] - lo[0]) > 2.5 or (hi[1] - lo[1]) > 2.5:
+            continue
+        out.append((ob.name, lo, hi))
+    return out
+
+
+def _left_obstacle_push(arm, skin, regions_l, obstacles, margin=LEFT_OBSTACLE_MARGIN):
+    """Minimal (dx, dy) pullback (m, dx <= 0, dy <= 0) needed to clear every floor-level obstacle by ``margin``."""
+    if not obstacles:
+        return 0., 0.
+    coords, _ = mesh_world(skin)
+    fp = coords[regions_l['foot']]
+    f_lo, f_hi = fp.min(0), fp.max(0)
+    push_x, push_y = 0., 0.
+    for _, lo, hi in obstacles:
+        if f_hi[2] <= lo[2] or f_lo[2] >= hi[2]:
+            continue
+        # Check whether the foot box overlaps this obstacle's XY footprint inflated by ``margin``
+        ov_x = min(f_hi[0], hi[0] + margin) - max(f_lo[0], lo[0] - margin)
+        ov_y = min(f_hi[1], hi[1] + margin) - max(f_lo[1], lo[1] - margin)
+        if ov_x <= 0. or ov_y <= 0.:
+            continue
+        # Vertices actually overlapping the obstacle's inflated XY footprint in Z
+        hit = fp[(fp[:, 0] >= lo[0] - margin) & (fp[:, 0] <= hi[0] + margin)
+                 & (fp[:, 1] >= lo[1] - margin) & (fp[:, 1] <= hi[1] + margin)
+                 & (fp[:, 2] >= lo[2] - .005) & (fp[:, 2] <= hi[2] + .005)]
+        if not len(hit):
+            continue
+        # Prefer pulling back (-Y) out of the pedal lyre box, or stepping outboard (-X) if the obstacle sits to the right
+        need_y = float(hit[:, 1].max()) - (float(lo[1]) - margin)
+        need_x = float(hit[:, 0].max()) - (float(lo[0]) - margin)
+        if need_x > 0. and need_x < need_y * .6 and need_x <= .08:
+            push_x = min(push_x, -need_x)
+        elif need_y > 0.:
+            push_y = min(push_y, -need_y)
+        elif need_x > 0.:
+            push_x = min(push_x, -need_x)
+    return push_x, push_y
+
+
 def _pedal_penetration(arm, skin, regions_r, pedal_geo):
     """Worst downward penetration (m, >= 0) of any right-foot vertex overlapping the actual pedal mesh surface."""
     coords, _ = mesh_world(skin)
@@ -329,6 +394,7 @@ def place_feet(arm, skin):
             bpy.data.objects.remove(bpy.data.objects[name])
     regions = _foot_regions(arm, skin)
     floor = _bounds(bpy.data.objects[FLOOR])[1][2] if bpy.data.objects.get(FLOOR) else 0.
+    obstacles = _floor_obstacles(arm, skin, floor)
     pedal_geo = _pedal_geometry(bpy.data.objects[PIANO_DAMPER], floor)
     pedal_top, pedal_x, pedal_y = pedal_geo['top'], pedal_geo['x'], pedal_geo['y']
     hip_y = float(_world_head(arm, '右足').y)
@@ -356,6 +422,10 @@ def place_feet(arm, skin):
             c, cum_deg = _pitch_foot(arm, skin, h, target_dz, regions, cum_deg)
             if h == 'L':
                 dz = float(min(c['heel'][2], c['ball'][2])) - floor
+                px, py = _left_obstacle_push(arm, skin, regions['L'], obstacles)
+                if px < 0. or py < 0.:
+                    t[0] += max(px, -.06)
+                    t[1] += max(py, -.08)
             else:
                 dz_heel = float(c['heel'][2]) - floor
                 dz_ball = float(c['ball'][2]) - pedal_top

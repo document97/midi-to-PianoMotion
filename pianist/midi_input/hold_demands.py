@@ -4,7 +4,7 @@ Only the music decides them: no physical limits, finger assignments or
 piece-specific overrides. Hand labels from the MIDI tracks are kept for
 reference; the planner chooses the actual, reachable releases later.
 """
-from .damper import DamperClock, EPSILON
+from .damper_open_tail import DamperClock, EPSILON
 from .timeline import TempoClock
 
 

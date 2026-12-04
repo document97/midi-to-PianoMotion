@@ -59,11 +59,11 @@
 动作是针对具体模型求解的。MMD 模型作为一种常用的格式我在开发时进行了部分名称的映射适配，也支持通过配置和环境变量适配其他角色。使用前需要准备：
 
 - **Blender 场景**，包含：
-  - 一个使用 MMD（日文）骨骼名的骨架（如 `左手首`、`右ひじ`、`左親指０`、`上半身`、`右足首`），以及它驱动的网格。场景里只能有一个这样的骨架（如果包含头部/眼球骨骼与眨眼形态键，`rig_export.py` 会自动检测用于眼神与眨眼驱动）；请先在适配阶段将角色坐姿烘焙到 FK 腿骨、移除启用的腿部 IK 约束（`左足ＩＫ`/`右足ＩＫ` 等）与第三方 MMD 刚体外链约束（如 `mmd_bonetrack`）；
+  - 一个使用 MMD（日文）骨骼名的骨架（如 `左手首`、`右ひじ`、`左親指０`、`上半身`、`右足首`），以及它驱动的网格。场景里只能有一个这样的骨架（如果包含头部/眼球骨骼与眨眼形态键，`rig_export.py` 会自动检测用于眼神与眨眼驱动）；请先在适配阶段保证世界坐标系满足 `+X` 低音→高音、`+Y` 演奏者→琴键、`+Z` 朝上（1 单位 = 1 米），将角色坐姿烘焙到 FK 腿骨、移除启用的腿部 IK 约束（`左足ＩＫ`/`右足ＩＫ` 等）与第三方 MMD 刚体外链约束（如 `mmd_bonetrack`）；蒙皮修改器需关闭双四元数保体积（`use_deform_preserve_volume=False`），指腹接触区域默认按约 `14 mm` 末节半径采样；
   - 88 个琴键对象，命名为 `key_21` … `key_108`（MIDI 音高）；
   - 琴凳对象 `bench_seat`（凳腿 `bench_leg*`）、琴键底板碰撞对象（默认 `piano_part_000`，可用 `PIANOMOTION_KEYBED` 覆盖）、钢琴的延音踏板对象（默认名写在 `performer/staging.py` 的 `PIANO_DAMPER`）、地板对象 `floor`（没有时地面高度按 0）。以上对象名均可通过环境变量覆盖，无需改源码。
 - **`pianist/hand_calibration.json`**：每根手指的骨骼名、关节轴和方向、中性姿态、关节活动范围，以及指腹上的接触区域（`schema: all-digit-calibration`，由 `performer/kinematics.py`、`performer/rig_export.py` 和 `performer/blender_main.py` 读取，可用 `PIANOMOTION_HAND_CALIBRATION` 指定自定义文件）。仓库里没有生成它的工具，需要按自己的模型填写。
-- **`pianist/inputs/instrument/` 里的两张表**：`keyboard.json` 是开发场景钢琴的琴键位置；`pad_reach_conservative.json` 是每根手指指腹离手腕的保守可达半径；包络表可由 `python -m performer.hand_ranges` 直接从导出的 rig 采样生成（可用 `PIANOMOTION_ENVELOPES` / `PIANOMOTION_ENVELOPES_OUT` / `PIANOMOTION_RADII` 指向自定义角色表）。
+- **规划器键盘与可达范围表**：规划器默认直接读取导出 `rig.json` 内的键盘布局，并按 `rig_sha256` 自动采样缓存每指活动包络与触键半径表（无需再手工生成 `pad_rom_envelopes.json` / `pad_reach_conservative.json`；若需手工覆盖仍可使用 `PIANOMOTION_ENVELOPES` / `PIANOMOTION_RADII`）。
 - **座位与缩放**：默认使用 `performer/rig_export.py` 中的 `DEFAULT_SEATING`、`CHARACTER_SCALE`、`HAND_SCALE`（见“开发时遇到的问题”），换角色时可直接用环境变量 `PIANOMOTION_SEAT`、`PIANOMOTION_CHARACTER_SCALE`、`PIANOMOTION_HAND_SCALE` 覆盖，无需改动源码（导出 rig 与烘焙 `.blend` 时需保持一致）。
 
 然后运行：
@@ -113,7 +113,7 @@ blender -b ../output/your_piece/performer.blend --python checks/blend_audit.py -
 | 环境变量 | 作用 |
 |---|---|
 | `PIANOMOTION_PYTHON` | 求解用的 Python（必须装有 `numba`）。不设时用 `PATH` 上找到的 `python` |
-| `PIANOMOTION_FLUIDSYNTH` / `PIANOMOTION_SOUNDFONT` | 指定 `fluidsynth` 可执行文件与 `.sf2` 钢琴音源路径 |
+| `PIANOMOTION_FLUIDSYNTH` / `PIANOMOTION_SOUNDFONT` / `PIANOMOTION_DLS` | 指定 `fluidsynth` 可执行文件、`.sf2` 钢琴音源与听感评估用 GM `.dls` 音色库路径 |
 | `PIANOMOTION_RIG` | 用另一份导出的骨架，默认 `performer/rig_cache/rig.json` |
 | `PIANOMOTION_HAND_CALIBRATION` | 指定自定义角色的手部标定 JSON，默认 `pianist/hand_calibration.json` |
 | `PIANOMOTION_ENVELOPES` / `PIANOMOTION_ENVELOPES_OUT` | 指定规划器读取的包络表路径 / `hand_ranges` 的输出路径 |

@@ -1185,13 +1185,18 @@ def run(args):
     out = Path(args.output).resolve()
     out.mkdir(parents=True, exist_ok=True)
 
+    # Stage 0 fail-fast: verify rig & keybed clearance upfront instead of failing hours later at closing
+    rig0 = Rig(RIG)
+    if rig0.data.get('piano_clearance') is None and not Path(RIG).with_name('piano_clearance.json').exists():
+        raise ValueError(f'Rig {RIG} has no piano_clearance; re-export it with performer/rig_export.py first.')
+
     t0 = time.perf_counter()
     table, _ = load_or_compute(RIG, workers)
     _mark('rig_pair_table', t0, stages)
 
-    # 1. note planning on the rig's own feasibility
+    # 1. note planning on the rig's own feasibility, keyboard, and cached hand tables
     t0 = time.perf_counter()
-    inputs = piece_inputs(args.inputs)
+    inputs = dict(piece_inputs(args.inputs), rig_path=str(RIG))
     raw = load_raw(inputs)
     # the piece's own motion settings (optional): {"lift": share of the strike lifts, 1 = default}
     settings = Path(args.inputs) / 'motion.json'

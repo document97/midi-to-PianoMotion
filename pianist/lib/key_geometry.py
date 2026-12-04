@@ -42,12 +42,14 @@ def measured_keyboard():
 
 def key_solids():
     """Build closed key BVHs in the currently evaluated reference pose."""
+    import re
     import bpy
     import numpy as np
     from mathutils.bvhtree import BVHTree
+    key_re = re.compile(r'^key_(2[1-9]|[3-9]\d|10[0-8])$')
     rows=[]
     for obj in bpy.data.objects:
-        if not obj.name.startswith('key_') or obj.type!='MESH': continue
+        if obj.type!='MESH' or not key_re.match(obj.name): continue
         points=[obj.matrix_world@v.co for v in obj.data.vertices]
         polygons=[list(p.vertices) for p in obj.data.polygons]
         edge_counts={}

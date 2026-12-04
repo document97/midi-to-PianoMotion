@@ -154,13 +154,15 @@ def reach_window(solver, torso, relaxed):
     ends = []
     for side in (-1., 1.):
         moved = forward
-        if torso is not None:
+        if torso is not None and torso.get('spine') and torso.get('neck'):
             move = shoulder - np.array(torso['reference'][solver.hand], dtype=float)[:3, 3]   # the body to the standard seat
             height = np.mean([np.array(m, dtype=FLOAT)[2, 3] for m in torso['reference'].values()]) - float(torso['pivot'][2])
             heads = [np.array(b['head'], float) + move for b in torso['spine']]
             last = spine_transforms(side * LEAN_SHIFT, -side * math.radians(TURN_DEGREES), heads,
                                     np.array(torso['neck']['head'], float) + move, height, (side * slide_max(torso), 0., 0.))[-1]
             moved = (last @ np.r_[forward, 1.])[:3]
+        elif torso is not None:
+            moved = forward + np.array([side * (LEAN_SHIFT + slide_max(torso)), 0., 0.], dtype=FLOAT)
         across = (REACH_FULL * length) ** 2 - (wrist[1] - moved[1]) ** 2 - (wrist[2] - moved[2]) ** 2
         reach = math.sqrt(max(across, 0.))
         ends.append(moved[0] + side * reach + (max(beside) if side > 0 else min(beside)))
@@ -194,10 +196,18 @@ class Torso:
         self.first = self.last = 0.
         self._world_cache = {}      # (h, t) -> shoulder pre-matrix; cleared whenever cap/yield changes
         self.spine = [dict(bone=b['bone'], head=np.array(b['head'], float), pre_inverse=np.linalg.inv(np.array(b['pre'], float)),
-                           world=np.array(b['world'], float)) for b in data['spine']]
-        n = data['neck']
-        self.neck = dict(bone=n['bone'], head=np.array(n['head'], float), pre_inverse=np.linalg.inv(np.array(n['pre'], float)),
-                         world=np.array(n['world'], float))
+                           world=np.array(b['world'], float)) for b in data.get('spine', [])]
+        if not self.spine:
+            self.spine = [dict(bone=self.bone, head=self.pivot.astype(float), pre_inverse=self.pre_inverse.astype(float),
+                               world=self.world.astype(float))]
+        n = data.get('neck')
+        if n is not None:
+            self.neck = dict(bone=n['bone'], head=np.array(n['head'], float), pre_inverse=np.linalg.inv(np.array(n['pre'], float)),
+                             world=np.array(n['world'], float))
+        else:
+            neck_head = self.pivot.astype(float) + np.array([0., 0., max(float(self.height), 0.15)], float)
+            self.neck = dict(bone=self.bone, head=neck_head, pre_inverse=self.pre_inverse.astype(float),
+                             world=self.world.astype(float))
         self.shoulders = {}
         for h, s in data.get('shoulders', {}).items():
             length = arms[h].l1 + arms[h].l2

@@ -1,6 +1,6 @@
 """Read-only: every key's animation in the .blend against the run's motion.npz; the damper pedal (foot, extender pedal,
 piano pedal, exact pedal state); stale animation elsewhere; scene playback settings."""
-import bpy, json, os, sys, numpy as np
+import bpy, json, os, re, sys, numpy as np
 from pathlib import Path
 run = Path(sys.argv[sys.argv.index('--') + 1])
 z = np.load(run / 'motion.npz'); t = z['times']; P = [int(p) for p in z['key_pitches']]
@@ -33,10 +33,11 @@ def curves(ob):
             for bag in strip.channelbags:
                 out += list(bag.fcurves)
     return out
+key_re = re.compile(r'^key_(2[1-9]|[3-9]\d|10[0-8])$')
 stale, mismatch = [], []
 for ob in bpy.data.objects:
-    if not ob.name.startswith('key_'): continue
-    p = int(ob.name.split('_')[1])
+    if ob.type != 'MESH' or not key_re.match(ob.name): continue
+    p = int(ob.name[4:])
     fz = [fc for fc in curves(ob) if fc.data_path == 'delta_location' and fc.array_index == 2]
     vals = np.array([fz[0].evaluate(f) for f in frames]) if fz else np.zeros(len(frames))
     if p in P:
@@ -89,7 +90,9 @@ if 'damper' in z.files:
                 f = 1 + sec * fps
                 if abs(state[0].evaluate(f + .01) - value) > 1e-6 or (f > 1.02 and abs(state[0].evaluate(f - .01) - (1 - value)) > 1e-6):
                     pedal.append(f'damper state wrong at {sec:.3f} s'); break
-    arm_ob = next((o for o in bpy.data.objects if o.type == 'ARMATURE'), None)
+    arm_ob = next((o for o in bpy.data.objects if o.type == 'ARMATURE' and '左手首' in o.pose.bones and '右手首' in o.pose.bones), None)
+    if arm_ob is None:
+        arm_ob = next((o for o in bpy.data.objects if o.type == 'ARMATURE'), None)
     for bname in ST.LEGS['R']:
         q_b = [fc for fc in curves(arm_ob) if fc.data_path == f'pose.bones["{bname}"].rotation_quaternion'] if arm_ob else []
         if len(q_b) != 4:
@@ -101,7 +104,7 @@ if 'damper' in z.files:
     for p in pedal: print('PEDAL problem', p)
 others = []
 for ob in bpy.data.objects:
-    if ob.name.startswith('key_') or ('damper' in z.files and ob.name == ST.PIANO_DAMPER): continue
+    if (ob.type == 'MESH' and key_re.match(ob.name)) or ('damper' in z.files and ob.name == ST.PIANO_DAMPER): continue
     fcs = curves(ob)
     if not fcs: continue
     paths = {fc.data_path for fc in fcs}

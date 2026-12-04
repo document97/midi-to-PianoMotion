@@ -12,6 +12,7 @@ GM DLS bank (Windows ``gm.dls`` or macOS ``gs_instruments.dls``).
 import math
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -26,7 +27,10 @@ from midi_input.preview_clock import selected_preview_clock
 TOOLS = Path(__file__).resolve().parents[1] / 'lib'
 RATE = 44100
 TOOLS_DIR = Path(__file__).resolve().parents[2] / 'tools'     # downloaded once, never committed (README)
-FLUIDSYNTH = Path(os.environ.get('PIANOMOTION_FLUIDSYNTH', TOOLS_DIR / 'fluidsynth' / 'bin' / 'fluidsynth.exe'))
+_DEFAULT_FS = TOOLS_DIR / 'fluidsynth' / 'bin' / ('fluidsynth.exe' if sys.platform == 'win32' else 'fluidsynth')
+if not _DEFAULT_FS.is_file() and shutil.which('fluidsynth'):
+    _DEFAULT_FS = Path(shutil.which('fluidsynth'))
+FLUIDSYNTH = Path(os.environ.get('PIANOMOTION_FLUIDSYNTH') or _DEFAULT_FS)
 SOUNDFONT = Path(os.environ.get('PIANOMOTION_SOUNDFONT', TOOLS_DIR / 'fazioli' / "Dore Mark's Fazioli F308-v2.6.sf2"))
 SYNTH_GAIN = .5                       # FluidSynth's master gain: its 16-bit output clips at 1.0 with this piano; halved
                                       # again if a render still reaches full scale (the WAV's gain is set after)
@@ -37,6 +41,8 @@ MIDI_TICKS_PER_SECOND = 2000          # the preview MIDI's clock (0.5 ms)
 def soundbank():
     """The platform's built-in GM DLS bank ``synthesize`` reads (Windows ``gm.dls`` or macOS ``gs_instruments.dls``)."""
     candidates = []
+    if os.environ.get('PIANOMOTION_DLS'):
+        candidates.append(Path(os.environ['PIANOMOTION_DLS']))
     if sys.platform == 'win32':
         candidates.append(Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32' / 'drivers' / 'gm.dls')
     elif sys.platform == 'darwin':
@@ -46,7 +52,7 @@ def soundbank():
             return path
     raise FileNotFoundError(
         'no built-in General MIDI DLS bank found for the fidelity preview '
-        '(Windows: %SystemRoot%\\System32\\drivers\\gm.dls, macOS: gs_instruments.dls)')
+        '(Windows: %SystemRoot%\\System32\\drivers\\gm.dls, macOS: gs_instruments.dls, or set PIANOMOTION_DLS)')
 
 
 def _regions():

@@ -162,10 +162,20 @@ class Trunk:
         self.step = SLICE
         self._fast = None                                           # the compiled kernel's arrays, built on first use
         buckets = {}
-        for k in range(int((local[:, AXIS].max() - self.lo) / SLICE) + 1):
-            s = local[(local[:, AXIS] >= self.lo + k * SLICE) & (local[:, AXIS] < self.lo + (k + 1) * SLICE)][:, OTHERS]
-            if len(s) >= 6:
-                buckets[k] = hull2d(s)
+        for step in (SLICE, SLICE * 2., SLICE * 4.):
+            buckets.clear()
+            for k in range(int((local[:, AXIS].max() - self.lo) / step) + 1):
+                s = local[(local[:, AXIS] >= self.lo + k * step) & (local[:, AXIS] < self.lo + (k + 1) * step)][:, OTHERS]
+                if len(s) >= 6:
+                    buckets[k] = hull2d(s)
+            if buckets:
+                self.step = step
+                break
+        if not buckets:
+            if len(local) >= 3:
+                buckets[0] = hull2d(local[:, OTHERS])
+            else:
+                raise ValueError('trunk outline has too few vertices to form a 2D hull')
         E = max(len(h) for h in buckets.values())
         self.keys = np.array(sorted(buckets))               # slices with a hull, lowest first
         self.origin, self.normal = np.zeros((len(self.keys), E, 2)), np.zeros((len(self.keys), E, 2))

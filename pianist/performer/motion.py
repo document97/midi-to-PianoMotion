@@ -1613,8 +1613,8 @@ class KeyFloor:
 
     def __init__(self, regions):
         keys = list(regions.keys.values())
-        whites = [k for k in keys if not regions._black(k)]
-        blacks = [k for k in keys if regions._black(k)]
+        whites = [k for p, k in regions.keys.items() if not regions.is_black(p)]
+        blacks = [k for p, k in regions.keys.items() if regions.is_black(p)]
         self.white_top = max(k['bounds_max'][2] for k in whites)
         self.black_top = max(k['bounds_max'][2] for k in blacks)
         self.white_front = min(k['bounds_min'][1] for k in whites)

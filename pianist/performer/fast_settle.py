@@ -115,7 +115,8 @@ def pack(solver):
                                (rest, slope, free, hard), scales, per_digit, np.asarray(NEUTRAL_ORIENTATION, F),
                                np.asarray(VALUE_SCALE, F),
                                (np.where(np.isfinite(hf.top), hf.top, 0.).astype(F), np.isfinite(hf.top),
-                                np.asarray(WRIST_SCALE, F), np.array([CLEARANCE_SCALE], F)))
+                                np.asarray(WRIST_SCALE, F), np.array([CLEARANCE_SCALE], F),
+                                np.where(np.isfinite(hf.bottom), hf.bottom, -1e9).astype(F)))
     return out
 
 
@@ -653,7 +654,7 @@ def lm(H, Q, curved, cap):
     work = np.empty((5, 4, 4))
     loc = np.empty((cap, 4))
     world = np.empty((cap, 3))
-    buf = np.empty(16384)
+    buf = np.empty(max(16384, int(H[2][3][:, 0].sum()) * 4 + 256))
     C = new_cache()
     x = x0.astype(np.float32)
     lo, up, st = lower.astype(np.float32), upper.astype(np.float32), steps.astype(np.float32)
@@ -710,13 +711,15 @@ def solve_one(H, Q):
 @_jit
 def penetration(H, dtable, pt, own, brush):
     """checks.Heightfield.penetration of one point (own: the finger's pitch, all points allowed)."""
-    top, finite = H[13][0], H[13][1]
+    top, finite, bottom = H[13][0], H[13][1], H[13][4]
     origin, pitch_grid, sc = H[6][3], H[6][2], H[9]
     ix = int(math.floor((pt[0] - origin[0]) / sc[18]))
     iy = int(math.floor((pt[1] - origin[1]) / sc[18]))
     if ix < 0 or iy < 0 or ix >= top.shape[0] or iy >= top.shape[1]:
         return 0.
     if not finite[ix, iy]:
+        return 0.
+    if pt[2] < bottom[ix, iy]:
         return 0.
     p = pitch_grid[ix, iy]
     pressed = dtable[p] if p >= 0 else dtable[dtable.shape[0] + p]
@@ -803,7 +806,7 @@ def lm_pose(H, Q, x0, prior, clear, iterations, cap):
     work = np.empty((5, 4, 4))
     loc = np.empty((cap, 4))
     world = np.empty((cap, 3))
-    buf = np.empty(16384)
+    buf = np.empty(max(16384, int(H[2][3][:, 0].sum()) * 4 + 256))
     C = new_cache()
     x = x0.astype(np.float32)
     lo, up, st = lower.astype(np.float32), upper.astype(np.float32), steps.astype(np.float32)
@@ -841,7 +844,7 @@ def lm_pose(H, Q, x0, prior, clear, iterations, cap):
 def pose_cost(H, Q, x, prior, clear, cap):
     vals = np.empty((5, 4))
     mats = np.empty((15 + H[3].shape[0], 4, 4))
-    buf = np.empty(16384)
+    buf = np.empty(max(16384, int(H[2][3][:, 0].sum()) * 4 + 256))
     m = pose_residuals(H, Q, x.astype(np.float64), prior, clear, vals, mats, np.empty((5, 4, 4)), np.empty((cap, 4)),
                        np.empty((cap, 3)), buf, new_cache())
     r = buf[:m].astype(np.float32)
@@ -955,7 +958,7 @@ def ride_lm(H, R):
     work = np.empty((5, 4, 4))
     loc = np.empty((cap, 4))
     world = np.empty((cap, 3))
-    buf = np.empty(4096)
+    buf = np.empty(max(4096, cap * 2 + 128))
     C = new_cache()
     lo, up = lower.astype(np.float32), upper.astype(np.float32)
     x = np.minimum(np.maximum(x0.astype(np.float32), lo), up)

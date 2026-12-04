@@ -288,7 +288,17 @@ class Rig:
             if surface is not None and hips:
                 hand['lap'] = list(lap_from_surface(surface, h, hips, hand['neutral_wrist']))
         self.data = data
-        cal = json.loads(CALIBRATION.read_text(encoding='utf-8'))
+        cal_bytes = CALIBRATION.read_bytes()
+        expected_cal = data.get('calibration_sha256')
+        if expected_cal and os.environ.get('PIANOMOTION_SKIP_HASH_CHECK', '0').lower() in ('0', 'off', 'false', 'no'):
+            import hashlib
+            actual_cal = hashlib.sha256(cal_bytes).hexdigest()
+            if actual_cal != expected_cal:
+                raise ValueError(
+                    f'Calibration mismatch for {Path(path).name}: rig expects calibration_sha256={expected_cal[:12]}, '
+                    f'but {CALIBRATION} has {actual_cal[:12]}. Set PIANOMOTION_HAND_CALIBRATION to the matching file.'
+                )
+        cal = json.loads(cal_bytes.decode('utf-8'))
         self.arm_world = np.array(data['arm_world'], dtype=FLOAT)
         from .arm import Arm        # arm posture lives apart: the pair table's code digest does not cover it
         self.arms = {h: Arm(data['hands'][h], self.arm_world) for h in 'LR'}

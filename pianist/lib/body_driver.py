@@ -35,12 +35,15 @@ def apply_seating(arm, cal):
 class BodyDriver:
     def __init__(self,arm,drivers,config):
         self.arm=arm;self.drivers=drivers
-        self.bone=arm.pose.bones.get('上半身') if config.get('torso_assistance',False) else None
+        self.bone=arm.pose.bones.get('上半身') if config.get('torso_assistance',True) else None
         self.reference={h:d.pre_upper_world.copy() for h,d in drivers.items()}
         self.timeline_key=None
         if self.bone:
             self.world=arm.matrix_world@self.bone.matrix;self.pivot=self.world.translation.copy()
-            self.pre=arm.matrix_world@self.bone.parent.matrix@self.bone.parent.bone.matrix_local.inverted()@self.bone.bone.matrix_local
+            if self.bone.parent is None:
+                self.pre=arm.matrix_world@self.bone.bone.matrix_local
+            else:
+                self.pre=arm.matrix_world@self.bone.parent.matrix@self.bone.parent.bone.matrix_local.inverted()@self.bone.bone.matrix_local
             self.bone.rotation_mode='QUATERNION'
 
     def pose(self,timing,t):

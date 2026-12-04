@@ -59,11 +59,11 @@ Only the algorithm. The character, piano and scene models used during developmen
 Motion is solved for a specific model. MMD bone-name conventions are mapped out of the box, and other characters can be adapted via config and environment variables. You need:
 
 - **A Blender scene** with:
-  - an armature using MMD (Japanese) bone names (such as `左手首`, `右ひじ`, `左親指０`, `上半身`, `右足首`) and the mesh it deforms. The scene may hold only one such armature (head/eye bones and blink shape keys are auto-detected by `rig_export.py` when present); bake the seated leg pose onto FK leg bones and remove active leg IK constraints (`左足ＩＫ`/`右足ＩＫ`, etc.) and external MMD rigidbody track constraints (such as `mmd_bonetrack`) during model adaptation;
+  - an armature using MMD (Japanese) bone names (such as `左手首`, `右ひじ`, `左親指０`, `上半身`, `右足首`) and the mesh it deforms. The scene may hold only one such armature (head/eye bones and blink shape keys are auto-detected by `rig_export.py` when present); ensure canonical world axes (`+X` bass→treble, `+Y` player→keys, `+Z` up, 1 unit = 1 m), bake the seated leg pose onto FK leg bones, remove active leg IK constraints (`左足ＩＫ`/`右足ＩＫ`, etc.) and external MMD rigidbody track constraints (such as `mmd_bonetrack`), and disable dual-quaternion volume preservation (`use_deform_preserve_volume=False`; pad contact patches assume ~14 mm distal radius);
   - 88 key objects named `key_21` … `key_108` (MIDI pitch);
   - a bench object `bench_seat` (legs `bench_leg*`), a keybed clearance mesh (default `piano_part_000`, override with `PIANOMOTION_KEYBED`), the piano's sustain pedal object (default in `PIANO_DAMPER` in `performer/staging.py`) and a floor object `floor` (without one the floor is at height 0). All of these object names can be overridden via environment variables without editing source files.
 - **`pianist/hand_calibration.json`**: for every finger, the bone names, joint axes and directions, the neutral pose, the joint ranges and the contact area on the finger pad (`schema: all-digit-calibration`, read by `performer/kinematics.py`, `performer/rig_export.py` and `performer/blender_main.py`; override with `PIANOMOTION_HAND_CALIBRATION`). There is no tool in the repository that generates it; fill it in for your own model.
-- **Two tables in `pianist/inputs/instrument/`**: `keyboard.json` holds the key positions of the development scene's piano; `pad_reach_conservative.json` holds each finger pad's conservative reach radius from the wrist; ROM envelopes are sampled directly from the exported rig via `python -m performer.hand_ranges` (override with `PIANOMOTION_ENVELOPES` / `PIANOMOTION_ENVELOPES_OUT` / `PIANOMOTION_RADII`).
+- **Planner keyboard & hand reach tables**: the planner reads the keyboard layout directly from the exported `rig.json` and automatically samples and caches per-finger ROM envelopes and reach radii keyed by `rig_sha256` (optional manual overrides remain available via `PIANOMOTION_ENVELOPES` / `PIANOMOTION_RADII`).
 - **Seating & scaling**: defaults come from `DEFAULT_SEATING`, `CHARACTER_SCALE` and `HAND_SCALE` in `performer/rig_export.py` (see "Problems encountered during development"), and can be overridden via `PIANOMOTION_SEAT`, `PIANOMOTION_CHARACTER_SCALE` and `PIANOMOTION_HAND_SCALE` without editing source code (keep values identical between `rig_export.py` and `blender_main.py`).
 
 Then run:
@@ -113,7 +113,7 @@ The output folder holds:
 | Variable | Effect |
 |---|---|
 | `PIANOMOTION_PYTHON` | the Python that runs the solve (must have `numba` installed). Unset: the `python` found on `PATH` |
-| `PIANOMOTION_FLUIDSYNTH` / `PIANOMOTION_SOUNDFONT` | custom paths to the `fluidsynth` binary and `.sf2` piano soundfont |
+| `PIANOMOTION_FLUIDSYNTH` / `PIANOMOTION_SOUNDFONT` / `PIANOMOTION_DLS` | custom paths to the `fluidsynth` binary, `.sf2` piano soundfont, and GM `.dls` bank for fidelity evaluation |
 | `PIANOMOTION_RIG` | another exported skeleton instead of `performer/rig_cache/rig.json` |
 | `PIANOMOTION_HAND_CALIBRATION` | custom character hand calibration JSON (default `pianist/hand_calibration.json`) |
 | `PIANOMOTION_ENVELOPES` / `PIANOMOTION_ENVELOPES_OUT` | custom envelopes path read by planner / output path for `hand_ranges` |

@@ -24,8 +24,8 @@ class Instrument:
         self.low = np.array([r['bounds_min'][:2] for r in rows], dtype=float)
         self.high = np.array([r['bounds_max'][:2] for r in rows], dtype=float)
         self.center_x = np.array([r['center_x'] for r in rows], dtype=float)
-        # Same black-key test as the existing proposal heuristic.
-        self.is_black = np.array([r['bounds_min'][1] > -.025 for r in rows])
+        # Classify black keys by MIDI pitch class (invariant to world-Y placement of the piano).
+        self.is_black = np.array([(p % 12) in (1, 3, 6, 8, 10) for p in pitches])
         self.wrist_low = {}
         self.wrist_high = {}
         self.pair_ok = {}

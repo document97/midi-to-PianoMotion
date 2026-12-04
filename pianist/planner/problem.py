@@ -17,19 +17,29 @@ REGISTERS = (('bass <C3', 0, 48), ('low C3-B3', 48, 60), ('middle C4-B4', 60, 72
 
 
 def load_raw(inputs):
-    """``inputs``: the piece's PIECE_FILES paths (and optionally other DEFAULT_INPUTS overrides)."""
+    """``inputs``: the piece's PIECE_FILES paths (and optionally ``rig_path`` or other DEFAULT_INPUTS overrides)."""
     missing = [k for k in PIECE_FILES if k not in inputs]
     if missing:
         raise ValueError(f'piece inputs missing: {missing}')
-    paths = {k: DATA / v for k, v in {**DEFAULT_INPUTS, **inputs}.items()}
-    # A different character needs its own sampled hand windows and reach radii; the development tables are
-    # kept as the default so existing runs do not change.
-    for key, variable in (('envelopes', 'PIANOMOTION_ENVELOPES'), ('radii', 'PIANOMOTION_RADII')):
-        if os.environ.get(variable):
-            paths[key] = Path(os.environ[variable]).resolve()
+    rig_path = inputs.get('rig_path')
+    paths = {k: DATA / v for k, v in {**DEFAULT_INPUTS, **{k: v for k, v in inputs.items() if k != 'rig_path'}}.items()}
+    env_override = os.environ.get('PIANOMOTION_ENVELOPES')
+    rad_override = os.environ.get('PIANOMOTION_RADII')
+    if env_override:
+        paths['envelopes'] = Path(env_override).resolve()
+    if rad_override:
+        paths['radii'] = Path(rad_override).resolve()
+    keyboard = load_json(rig_path)['keyboard'] if rig_path else load_json(paths['keyboard_plan'])['keyboard']
+    if rig_path and (not env_override or not rad_override):
+        from performer.hand_ranges import load_or_compute_tables
+        auto_env, auto_rad = load_or_compute_tables(rig_path)
+        envelopes = load_json(paths['envelopes'])['envelopes'] if env_override else auto_env
+        radii = load_json(paths['radii'])['radii'] if rad_override else auto_rad
+    else:
+        envelopes = load_json(paths['envelopes'])['envelopes']
+        radii = load_json(paths['radii'])['radii']
     return dict(timeline=load_json(paths['timeline']), demands=load_json(paths['demands']),
-                keyboard=load_json(paths['keyboard_plan'])['keyboard'],
-                envelopes=load_json(paths['envelopes'])['envelopes'], radii=load_json(paths['radii'])['radii'],
+                keyboard=keyboard, envelopes=envelopes, radii=radii,
                 paths={k: str(v) for k, v in paths.items()})
 
 

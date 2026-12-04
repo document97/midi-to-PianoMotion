@@ -15,6 +15,7 @@ import os
 import math
 from pathlib import Path
 import random
+import re
 import sys
 
 import bpy
@@ -66,6 +67,9 @@ CHARACTER_SCALE = float(os.environ.get('PIANOMOTION_CHARACTER_SCALE') or 1.05)
 HAND_SCALE = float(os.environ.get('PIANOMOTION_HAND_SCALE') or 1.12)
 
 
+BENCH_SEAT = os.environ.get('PIANOMOTION_BENCH') or 'bench_seat'
+
+
 def scaled_seat(arm, cal, offset):
     """Scale the armature about the seated bench top; returns the calibration without a footrest (the feet stand on
     the floor and the piano's own pedal: performer.staging)."""
@@ -75,10 +79,17 @@ def scaled_seat(arm, cal, offset):
         if abs(root['performer_character_scale'] - CHARACTER_SCALE) > 1e-9:
             raise ValueError('Scene already has a different character scale')
         return cal
-    seat = bpy.data.objects['bench_seat']
-    corners = [seat.matrix_world @ Vector(c) for c in seat.bound_box]
-    pivot = Vector((sum(c.x for c in corners) / 8, sum(c.y for c in corners) / 8, max(c.z for c in corners)))
     s = CHARACTER_SCALE
+    if abs(s - 1.) < 1e-9:
+        root['performer_character_scale'] = s
+        return cal
+    seat = bpy.data.objects.get(BENCH_SEAT)
+    if seat is not None:
+        corners = [seat.matrix_world @ Vector(c) for c in seat.bound_box]
+        pivot = Vector((sum(c.x for c in corners) / 8, sum(c.y for c in corners) / 8, max(c.z for c in corners)))
+    else:
+        pelvis = arm.pose.bones.get('下半身') or arm.pose.bones.get('腰') or arm.pose.bones.get('上半身')
+        pivot = (arm.matrix_world @ pelvis.head) if pelvis is not None else arm.matrix_world.translation.copy()
     world = arm.matrix_world.copy()        # before seating: apply_seating then moves the character and the bench together
     arm.matrix_world = Matrix.Translation(pivot) @ Matrix.Scale(s, 4) @ Matrix.Translation(-pivot) @ world
     root['performer_character_scale'] = s
@@ -320,6 +331,12 @@ def neutral_scene(cal, seating=None):
     """The bake's neutral state (setup()), without HandModel / mesh clearance objects, on the performer's seat."""
     (arm, skin), scene = character(), bpy.context.scene
     set_time(scene, 0)
+    # Record slide_bone BEFORE optional bone stripping so standing/foot-IK ancestor exclusions remain intact.
+    torso_pb = arm.pose.bones.get('上半身')
+    if torso_pb is not None and 'performer_slide_bone' not in arm:
+        sb = slide_bone(arm, torso_pb)
+        if sb:
+            arm['performer_slide_bone'] = sb
     strip_under_skirt_bones(arm)
     keyboard = measured_keyboard()
     seating = PERFORMER_SEATING if seating is None else seating
@@ -327,7 +344,8 @@ def neutral_scene(cal, seating=None):
     cal = scaled_seat(arm, cal, seating)
     scaled_hands(arm)
     apply_seating(arm, cal)
-    clean_performer_hierarchy(arm, skin)
+    if os.environ.get('PIANOMOTION_CLEAN_MMD', '0').lower() not in ('0', 'off', 'false', 'no'):
+        clean_performer_hierarchy(arm, skin)
     straight_back(arm)
     remove_curves(arm, lambda c: any('"' + s in c.data_path for s in ARM_CHANNELS))
     for h, s in SIDE.items():
@@ -411,24 +429,51 @@ def export_hand(arm, skin, driver, row, coords, normals):
     return hand
 
 
+KEY_RE = re.compile(r'^key_(2[1-9]|[3-9]\d|10[0-8])$')
 PIANO_KEYBED = os.environ.get('PIANOMOTION_KEYBED') or 'piano_part_000'
 
 
-def piano_clearance():
+def verify_world_axes(keyboard):
+    """Assert canonical adapted-scene world axes: +X bass->treble, +Y player->keys, +Z up, 1 unit = 1 m."""
+    if '21' not in keyboard or '108' not in keyboard:
+        raise ValueError('An 88-key keyboard (key_21..key_108) is required')
+    x21 = float(keyboard['21']['center_x'])
+    x108 = float(keyboard['108']['center_x'])
+    span_x = x108 - x21
+    if span_x <= 0.:
+        raise ValueError(f'Keyboard axis violation: key_108.x ({x108:.3f}) <= key_21.x ({x21:.3f}); expected +X bass->treble')
+    if not (0.7 <= span_x <= 2.0):
+        raise ValueError(f'Keyboard scale violation: A0..C8 span is {span_x:.3f} m (expected ~1.22 m, 1 unit = 1 m)')
+    black_y = [float(k['bounds_min'][1]) for p, k in keyboard.items() if (int(p) % 12) in (1, 3, 6, 8, 10)]
+    white_y = [float(k['bounds_min'][1]) for p, k in keyboard.items() if (int(p) % 12) not in (1, 3, 6, 8, 10)]
+    if float(np.median(black_y)) <= float(np.median(white_y)):
+        raise ValueError('Keyboard orientation violation: black-key fronts must sit at larger +Y than white-key fronts (player facing +Y)')
+
+
+def piano_clearance(keyboard=None):
     """Measured keybed envelope, distinct from the fronts of the movable keys."""
     obj = bpy.data.objects.get(PIANO_KEYBED)
-    if obj is None or obj.type != 'MESH':
-        return None
-    points = np.asarray([vec(obj.matrix_world @ v.co) for v in obj.data.vertices])
-    return dict(object=obj.name, front_y=float(points[:, 1].min()),
-                bottom_z=float(points[:, 2].min()), bounds_min=points.min(0).tolist(),
-                bounds_max=points.max(0).tolist())
+    if obj is not None and obj.type == 'MESH':
+        points = np.asarray([vec(obj.matrix_world @ v.co) for v in obj.data.vertices])
+        return dict(object=obj.name, front_y=float(points[:, 1].min()),
+                    bottom_z=float(points[:, 2].min()), bounds_min=points.min(0).tolist(),
+                    bounds_max=points.max(0).tolist())
+    if keyboard:
+        bmin = np.min([k['bounds_min'] for k in keyboard.values()], axis=0)
+        bmax = np.max([k['bounds_max'] for k in keyboard.values()], axis=0)
+        print(f'WARNING: keybed object {PIANO_KEYBED!r} not found (set PIANOMOTION_KEYBED); '
+              'using conservative fallback envelope derived from key_21..key_108.', flush=True)
+        return dict(object='fallback_from_keys', front_y=float(bmin[1] - .030),
+                    bottom_z=float(bmin[2] - .050),
+                    bounds_min=[float(bmin[0]), float(bmin[1] - .030), float(bmin[2] - .050)],
+                    bounds_max=[float(bmax[0]), float(bmax[1]), float(bmax[2])])
+    return None
 
 
 def key_meshes():
     rows = {}
     for obj in bpy.data.objects:
-        if obj.name.startswith('key_') and obj.type == 'MESH':
+        if obj.type == 'MESH' and KEY_RE.match(obj.name):
             obj.data.calc_loop_triangles()
             points = [obj.matrix_world @ v.co for v in obj.data.vertices]
             rows[obj.name[4:]] = dict(triangles=[[vec(points[i]) for i in t.vertices] for t in obj.data.loop_triangles])
@@ -680,6 +725,7 @@ def main():
     cal = json.loads(cal_path.read_text(encoding='utf-8'))
     seat_free = seat_free_hands(cal) if tuple(PERFORMER_SEATING) != tuple(DEFAULT_SEATING) else None
     arm, skin, drivers, body, keyboard = neutral_scene(cal)
+    verify_world_axes(keyboard)
     coords, normals = mesh_world(skin)
     hands = {h: export_hand(arm, skin, drivers[h], cal['hands'][h], coords, normals) for h in 'LR'}
     surface = lap(arm, skin)
@@ -698,11 +744,12 @@ def main():
         return
     torso = None
     if body.bone is not None:
+        sb = arm.get('performer_slide_bone') or slide_bone(arm, body.bone)
         torso = dict(bone=body.bone.name, pivot=vec(body.pivot), pre=mat(body.pre), world=mat(body.world),
                      reference={h: mat(m) for h, m in body.reference.items()}, shoulders=collarbones(arm, drivers, cal),
                      hips=[vec(arm.matrix_world @ arm.pose.bones[s + '足'].head) for s in ('左', '右')],
                      **spine_data(arm, body.bone),
-                     slide_bone=slide_bone(arm, body.bone))
+                     slide_bone=sb)
     neutral_bones = {b.name: mat(b.matrix) for b in arm.pose.bones}
     if seat_free is not None:
         free_hands, free_bones, free_world = seat_free
@@ -719,7 +766,7 @@ def main():
                fps=bpy.context.scene.render.fps / bpy.context.scene.render.fps_base,
                arm_world=mat(arm.matrix_world) if seat_free is None else free_world, hands=hands, torso=torso,
                eyes=eyes, keyboard=keyboard,
-               key_meshes=key_meshes(), piano_clearance=piano_clearance(),
+               key_meshes=key_meshes(), piano_clearance=piano_clearance(keyboard),
                key_depth_gain={p: k['local_z_world_gain'] for p, k in keyboard.items()})
     rig['validation'] = validation_poses(arm, skin, drivers, cal, hands, args.samples, 7)
     out.parent.mkdir(parents=True, exist_ok=True)

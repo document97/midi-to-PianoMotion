@@ -71,7 +71,8 @@ def write_animation(arm, skin, rig, motion):
     # Clear stale FCurves on leg bones, slide bone, head, and eyes so static staging (place_feet) or zero curves
     # are never overwritten by leftover base-file keyframes.
     from probe_driver import remove_curves
-    clear_bones = {'左足', '左ひざ', '左足首', '右足', '右ひざ', '右足首', '両目'}
+    from performer import staging as ST
+    clear_bones = set(ST.LEGS['L']) | set(ST.LEGS['R']) | {'両目', '腰'}
     if rig.get('torso') and rig['torso'].get('slide_bone'):
         clear_bones.add(rig['torso']['slide_bone'])
     if rig.get('eyes'):
@@ -142,12 +143,10 @@ def write_animation(arm, skin, rig, motion):
             write_curve(kb, 'value', frames, motion['blink'])
     # Every key starts from rest with no animation: the scene may carry another performance's key curves
     # (the base file's), and a key this run never plays would replay them on its own.
-    for key in [ob for ob in bpy.data.objects if ob.name.startswith('key_')]:
+    key_re = re.compile(r'^key_(2[1-9]|[3-9]\d|10[0-8])$')
+    for key in [ob for ob in bpy.data.objects if ob.type == 'MESH' and key_re.match(ob.name)]:
         key.animation_data_clear()
         key.delta_location = (0., 0., 0.)
-    # Animated helper empties left in the scene by other tools would replay their motion too; nothing here animates one.
-    for helper in [ob for ob in bpy.data.objects if ob.type == 'EMPTY' and ob.animation_data]:
-        helper.animation_data_clear()
     for j, pitch in enumerate(motion['key_pitches']):
         key = bpy.data.objects[f'key_{int(pitch)}']
         gain = rig['key_depth_gain'][str(int(pitch))]
@@ -248,7 +247,7 @@ def strip_mmd_helpers():
     for ob in bpy.data.objects:
         if ob.name in containers:
             continue
-        if ob.type == 'EMPTY' and (pattern.match(ob.name) or ob.name == 'actual_面部定位'):
+        if ob.type == 'EMPTY' and pattern.match(ob.name):
             candidates.add(ob)
         elif ob.type == 'MESH' and ob.hide_render and len(ob.data.vertices) <= 50 and pattern.match(ob.name):
             candidates.add(ob)
@@ -283,7 +282,8 @@ def main():
     started = time.perf_counter()
     out = Path(args.output).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    drop_default_cube()
+    if os.environ.get('PIANOMOTION_CLEAN_MMD', '0').lower() not in ('0', 'off', 'false', 'no'):
+        drop_default_cube()
     strip_mmd_helpers()
     cal_path = Path(os.environ.get('PIANOMOTION_HAND_CALIBRATION') or ROOT / 'hand_calibration.json')
     cal = json.loads(cal_path.read_text(encoding='utf-8'))
@@ -302,6 +302,12 @@ def main():
     motion = dict(np.load(out / 'motion.npz'))
     from performer.pipeline import RIG as rig_path
     rig = json.loads(rig_path.read_text(encoding='utf-8'))
+    if bpy.data.filepath and rig.get('scene_sha256') and os.environ.get('PIANOMOTION_SKIP_HASH_CHECK', '0').lower() in ('0', 'off', 'false', 'no'):
+        import hashlib
+        cur_sha = hashlib.sha256(Path(bpy.data.filepath).read_bytes()).hexdigest()
+        if cur_sha != rig['scene_sha256']:
+            print(f'WARNING: scene sha256 ({cur_sha[:12]}) differs from rig ({rig["scene_sha256"][:12]}); '
+                  're-export rig if character/piano geometry changed.', flush=True)
     frames = write_animation(arm, skin, rig, motion)
     staging = dict(bench_drop_mm=bench_drop * 1000, feet_miss_mm=contacts['miss_mm'])
     if 'damper' in motion:
