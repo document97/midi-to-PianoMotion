@@ -239,6 +239,20 @@ def strip_under_skirt_bones(arm):
     present = [n for n in UNDER_SKIRT_BONES if n in arm.data.bones]
     if not present:
         return
+    present_set = set(present)
+    active_ik = []
+    for pb in arm.pose.bones:
+        if pb.name in present_set:
+            continue
+        for c in pb.constraints:
+            if not c.mute and getattr(c, 'target', None) is arm and getattr(c, 'subtarget', '') in present_set:
+                active_ik.append(f'{pb.name}->{c.subtarget} ({c.type})')
+    if active_ik:
+        raise RuntimeError(
+            'Active constraints still depend on standing/foot-IK bones that would be stripped: '
+            + ', '.join(active_ik[:6])
+            + '. Bake the seated leg pose onto FK bones and remove leg IK constraints before running rig_export/blender_main.'
+        )
     prev_active = bpy.context.view_layer.objects.active
     prev_mode = arm.mode if hasattr(arm, 'mode') else 'OBJECT'
     bpy.context.view_layer.objects.active = arm
@@ -397,9 +411,12 @@ def export_hand(arm, skin, driver, row, coords, normals):
     return hand
 
 
+PIANO_KEYBED = os.environ.get('PIANOMOTION_KEYBED') or 'piano_part_000'
+
+
 def piano_clearance():
     """Measured keybed envelope, distinct from the fronts of the movable keys."""
-    obj = bpy.data.objects.get('piano_part_000')
+    obj = bpy.data.objects.get(PIANO_KEYBED)
     if obj is None or obj.type != 'MESH':
         return None
     points = np.asarray([vec(obj.matrix_world @ v.co) for v in obj.data.vertices])

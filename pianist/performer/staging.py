@@ -1,13 +1,16 @@
 """Below the hands (run inside Blender): the bench under the character, the feet on the floor and the right foot on
 the piano's damper pedal.
 
-Everything is fitted to the posed skin, not to fixed numbers:
-- the feet are put down by their leg IK targets: the left boot flat on the floor, the right boot's heel on the floor
-  and its ball on the damper pedal, a little behind the pedal's tip;
-- the bench top is lowered to the lowest point of the seated body (hips, thighs; clothes without cloth
-  simulation may still dip into the seat);
-- pressing turns the right boot about its heel tip and the piano's damper pedal about its back end, by the same
-  depth at the contact.
+Everything is fitted to the posed skin and actual piano geometry, not to fixed numbers:
+- foot deform vertices are discovered topologically from the ankle bones (through parent/child and same-armature
+  constraint chains) and partitioned along each boot's intrinsic longitudinal axis (PC1) into heel and
+  metatarsal-ball regions;
+- the left boot sits flat on the floor, and the right boot's heel sits on the floor with its metatarsal ball on
+  the widest front spoon of the damper pedal, enforcing non-penetration across the pedal blade;
+- the bench top is lowered to the lowest point of the seated body (hips, thighs);
+- pressing hinges the right leg via two-bone IK so the ankle never detaches from the shin, the heel stays
+  anchored on the floor, and the ball follows the damper pedal downward in world space by the adaptive stroke
+  depth (grand piano target 20 mm, bounded by floor clearance).
 """
 import os
 
@@ -17,7 +20,11 @@ from mathutils import Matrix, Vector
 
 from thumb_driver import mesh_world
 
-PEDAL_DEPTH = .008             # m the damper pedal goes down where the foot presses
+# Grand piano damper pedal travel target (m): Steinway/Yamaha benchmark is 20-25 mm; bounded adaptively by
+# physical floor clearance unless explicitly overridden via PIANOMOTION_PEDAL_DEPTH.
+PEDAL_DEPTH_TARGET = .020
+PEDAL_FLOOR_MARGIN = .006      # m minimum clearance between depressed pedal bottom and floor
+PEDAL_DEPTH = float(os.environ.get('PIANOMOTION_PEDAL_DEPTH') or PEDAL_DEPTH_TARGET)
 # Scene object names are configuration, not constants: the instrument and room may come from another file.
 PIANO_DAMPER = os.environ.get('PIANOMOTION_DAMPER') or 'piano_part_034'   # the grand's right pedal
 FLOOR = os.environ.get('PIANOMOTION_FLOOR') or 'floor'                     # top of the floor; 0 without one
@@ -26,13 +33,14 @@ BENCH_SEAT = os.environ.get('PIANOMOTION_BENCH') or 'bench_seat'
 # by an analytic two-bone solve that writes FK rotations straight onto the thigh/shin/foot bones; the mesh is
 # skinned to the matching 足D/ひざD/足首D bones, which follow those rotations through their own constraint chain.
 LEGS = {'L': ('左足', '左ひざ', '左足首'), 'R': ('右足', '右ひざ', '右足首')}
-FOOT_TARGET = '右足首'          # the bone the pedal press turns (about the heel)
+FOOT_TARGET = '右足首'          # primary ankle bone for the damper press
 ANKLES = {'L': '左足首', 'R': '右足首'}
-BALL_ON_PEDAL = .04            # m from the damper pedal's tip back to under the ball of the foot
+BALL_ON_PEDAL = .028           # fallback m from pedal front edge if spoon-width detection is degenerate
 OLD_STAGING = ('pedal_extender', 'extender_pedal_L', 'extender_pedal_R')   # earlier versions' footrest objects
 SIDE = {'L': -1., 'R': 1.}
 SEATED_BONES = ('下半身', '左足D', '右足D', '左足', '右足')   # pelvis and thighs: what rests on the bench
 HIP_JOINTS = ('左足', '右足')
+ANKLE_PITCH_BOUNDS = (-30., 40.)   # physiological cumulative ankle pitch bounds (deg)
 
 
 def fit_bench(skin):
@@ -71,19 +79,153 @@ def fit_bench(skin):
     return drop
 
 
-def boot_contacts(arm, skin):
-    """Per boot: heel tip (lowest point of its back 40 %) and ball (lowest point of its front half), world xyz."""
+def _foot_deform_bones(arm, ankle_name):
+    """All deform bone names reachable from ``ankle_name`` via child links and same-armature constraint chains."""
+    driven_by = {}
+    for pb in arm.pose.bones:
+        for c in pb.constraints:
+            if getattr(c, 'target', None) is arm and getattr(c, 'subtarget', ''):
+                driven_by.setdefault(c.subtarget, set()).add(pb.name)
+    seen = {ankle_name}
+    stack = [ankle_name]
+    while stack:
+        name = stack.pop()
+        db = arm.data.bones.get(name)
+        if db is not None:
+            for ch in db.children:
+                if ch.name not in seen:
+                    seen.add(ch.name)
+                    stack.append(ch.name)
+        for dep in driven_by.get(name, ()):
+            if dep not in seen:
+                seen.add(dep)
+                stack.append(dep)
+    return {b for b in seen if b in arm.data.bones and arm.data.bones[b].use_deform}
+
+
+def _foot_regions(arm, skin):
+    """Per-side fixed vertex index partitions (foot, heel, ball) weighted to topological foot deform bones and
+    split along each boot's intrinsic longitudinal axis (PC1).
+
+    Computed once from the foot mesh itself so skirt/coat-tail meshes can never contaminate contacts, and pitching
+    a high-heeled boot can never swap its heel block into the forefoot ball region.
+    """
     coords, _ = mesh_world(skin)
     mid_x = 0.5 * (float(_world_head(arm, HIP_JOINTS[0]).x) + float(_world_head(arm, HIP_JOINTS[1]).x))
     out = {}
     for h, sx in SIDE.items():
-        ankle = arm.matrix_world @ arm.pose.bones[ANKLES[h]].head
-        boot = coords[((coords[:, 0] - mid_x) * sx > .02) & (np.abs(coords[:, 0] - ankle.x) < .12) & (coords[:, 2] < ankle.z + .05)
-                      & (np.abs(coords[:, 1] - ankle.y) < .3)]
-        back, front = boot[:, 1].min(), boot[:, 1].max()
-        rear = boot[boot[:, 1] < back + .4 * (front - back)]
-        fore = boot[boot[:, 1] > back + .5 * (front - back)]
-        out[h] = dict(heel=rear[np.argmin(rear[:, 2])], ball=fore[np.argmin(fore[:, 2])], lo=boot.min(0), hi=boot.max(0))
+        ankle_name = ANKLES[h]
+        pb = arm.pose.bones[ankle_name]
+        foot_bones = _foot_deform_bones(arm, ankle_name)
+        foot_gids = {g.index for g in skin.vertex_groups if g.name in foot_bones}
+        idx = np.array([v.index for v in skin.data.vertices
+                        if sum(g.weight for g in v.groups if g.group in foot_gids) > 0.5], dtype=int)
+        if not len(idx):
+            ankle = arm.matrix_world @ pb.head
+            mask = (((coords[:, 0] - mid_x) * sx > .02) & (np.abs(coords[:, 0] - ankle.x) < .12)
+                    & (coords[:, 2] < ankle.z + .05) & (np.abs(coords[:, 1] - ankle.y) < .3))
+            idx = np.flatnonzero(mask)
+        pts = coords[idx]
+        ankle_h = np.array(arm.matrix_world @ pb.head, float)
+        ankle_t = np.array(arm.matrix_world @ pb.tail, float)
+        # Intrinsic heel-to-toe axis (PC1 of the foot mesh), oriented toward ankle->toe (+Y fallback)
+        centered = pts - pts.mean(0)
+        _, _, vt = np.linalg.svd(centered, full_matrices=False)
+        u_fwd = vt[0]
+        hint = ankle_t - ankle_h
+        proj = float(u_fwd @ hint)
+        if abs(proj) > 1e-4:
+            if proj < 0:
+                u_fwd = -u_fwd
+        elif u_fwd[1] < 0:
+            u_fwd = -u_fwd
+        along = (pts - ankle_h) @ u_fwd
+        a_min, a_max = float(along.min()), float(along.max())
+        length = max(a_max - a_min, 1e-4)
+        # Heel counter / heel block (rear 45%) and metatarsal ball pad (62-84%, behind toe cap, ahead of arch)
+        heel_idx = idx[along <= a_min + .45 * length]
+        ball_idx = idx[(along >= a_min + .62 * length) & (along <= a_min + .84 * length)]
+        if not len(heel_idx):
+            heel_idx = idx[along <= a_min + .5 * length]
+        if not len(ball_idx):
+            ball_idx = idx[along >= a_min + .55 * length]
+        out[h] = dict(foot=idx, heel=heel_idx, ball=ball_idx)
+    return out
+
+
+def _pedal_geometry(pedal, floor):
+    """Measure the damper pedal's world mesh: widest front spoon contact point, back pivot, and adaptive depth."""
+    pts = np.array([list(pedal.matrix_world @ v.co) for v in pedal.data.vertices], float)
+    lo, hi = pts.min(0), pts.max(0)
+    y_front, y_back = float(lo[1]), float(hi[1])
+    span_y = max(y_back - y_front, 1e-3)
+    # Find the widest spoon-plate cross-section in the front 45% of the pedal blade
+    edges = np.linspace(y_front, y_front + .45 * span_y, 10)
+    best_w, spoon_y, spoon_x, spoon_top, spoon_bot = -1., y_front + BALL_ON_PEDAL, float((lo[0] + hi[0]) / 2), float(hi[2]), float(lo[2])
+    strips = []
+    for y0, y1 in zip(edges[:-1], edges[1:]):
+        sl = pts[(pts[:, 1] >= y0) & (pts[:, 1] <= y1)]
+        if len(sl) < 2:
+            continue
+        w = float(sl[:, 0].max() - sl[:, 0].min())
+        strips.append((w, 0.5 * (y0 + y1), 0.5 * float(sl[:, 0].min() + sl[:, 0].max()),
+                       float(sl[:, 2].max()), float(sl[:, 2].min())))
+        best_w = max(best_w, w)
+    if strips and best_w > 1e-3:
+        # Contact on the front spoon nose (~15 mm behind the very front tip): centered laterally on the widest
+        # tablet while far enough forward that a pitched boot sole clears the front edge with the heel on the floor.
+        wide = [s for s in strips if s[0] >= .95 * best_w]
+        spoon_x = float(np.mean([s[2] for s in wide]))
+        spoon_y = float(min(y_front + .016, np.mean([s[1] for s in wide])))
+        nose = pts[pts[:, 1] <= spoon_y + .010]
+        spoon_top = float(nose[:, 2].max()) if len(nose) else float(max(s[3] for s in wide))
+        spoon_bot = float(nose[:, 2].min()) if len(nose) else float(min(s[4] for s in wide))
+    back_sl = pts[pts[:, 1] >= y_back - .10 * span_y]
+    pivot_z = float(0.5 * (back_sl[:, 2].min() + back_sl[:, 2].max())) if len(back_sl) else float(0.5 * (lo[2] + hi[2]))
+    pivot = np.array([spoon_x, y_back, pivot_z], float)
+    # Per-strip upper surface profile z_top(y) of the actual pedal mesh for exact non-penetration checking
+    prof_edges = np.linspace(y_front, y_back, 16)
+    prof_y, prof_z = [], []
+    for y0, y1 in zip(prof_edges[:-1], prof_edges[1:]):
+        sl = pts[(pts[:, 1] >= y0) & (pts[:, 1] <= y1)]
+        if len(sl):
+            prof_y.append(0.5 * (y0 + y1))
+            prof_z.append(float(sl[:, 2].max()))
+    if os.environ.get('PIANOMOTION_PEDAL_DEPTH'):
+        depth = float(os.environ['PIANOMOTION_PEDAL_DEPTH'])
+    else:
+        # Target 20 mm grand piano throw, adaptively capped by physical floor clearance at the front tip
+        lever_tip = max(y_back - y_front, .02)
+        lever_ball = max(y_back - spoon_y, .02)
+        max_tip_drop = max(0., (spoon_bot - float(floor)) - PEDAL_FLOOR_MARGIN)
+        max_ball_drop = max_tip_drop * (lever_ball / lever_tip)
+        depth = float(min(PEDAL_DEPTH_TARGET, max(.008, max_ball_drop)))
+    return dict(
+        lo=lo, hi=hi, y_front=y_front, y_back=y_back,
+        x=spoon_x, y=spoon_y, top=spoon_top, bottom=spoon_bot,
+        pivot=pivot, lever=max(y_back - spoon_y, .02), depth=depth,
+        prof_y=np.array(prof_y, float), prof_z=np.array(prof_z, float),
+    )
+
+
+def boot_contacts(arm, skin, regions=None):
+    """Per boot: lowest contact point of the heel region and of the metatarsal-ball region, in world xyz."""
+    if regions is None:
+        regions = _foot_regions(arm, skin)
+    coords, _ = mesh_world(skin)
+    out = {}
+    for h in SIDE:
+        r = regions[h]
+        h_pts = coords[r['heel']]
+        b_pts = coords[r['ball']]
+        f_pts = coords[r['foot']]
+        out[h] = dict(
+            heel=h_pts[int(np.argmin(h_pts[:, 2]))],
+            ball=b_pts[int(np.argmin(b_pts[:, 2]))],
+            lo=f_pts.min(0),
+            hi=f_pts.max(0),
+            _regions=r,
+        )
     return out
 
 
@@ -129,75 +271,118 @@ def _solve_leg(arm, h, ankle, pole):
     _aim(arm, shin, K, Vector(ankle) - K)
 
 
-def _pitch_foot(arm, skin, h, target_pitch_deg, iters=5):
-    """Turn the boot about its ankle until heel->ball reaches ``target_pitch_deg`` (degrees, + = toes up)."""
+def _pitch_foot(arm, skin, h, target_dz, regions, cum_deg, iters=10):
+    """Turn the boot about its ankle (world X) until ``ball.z - heel.z`` meets ``target_dz`` (m).
+
+    Tracks cumulative pitch ``cum_deg`` across outer iterations inside ``ANKLE_PITCH_BOUNDS`` so high-heeled
+    boots can never overshoot, flip past vertical, or drift past physiological ankle ROM.
+    """
     foot = arm.pose.bones[LEGS[h][2]]
+    lo_deg, hi_deg = ANKLE_PITCH_BOUNDS
     for _ in range(iters):
-        c = boot_contacts(arm, skin)[h]
+        c = boot_contacts(arm, skin, regions)[h]
         heel, ball = c['heel'], c['ball']
-        cur = np.degrees(np.arctan2(ball[2] - heel[2], ball[1] - heel[1]))
-        err = target_pitch_deg - float(cur)
-        if abs(err) < .3:
+        err_z = float(target_dz) - float(ball[2] - heel[2])
+        if abs(err_z) < 1e-4:
             break
+        lever = max(float(ball[1] - heel[1]), .04)
+        step_deg = float(np.clip(np.degrees(np.arcsin(np.clip(err_z / lever, -.5, .5))), -12., 12.))
+        next_deg = float(np.clip(cum_deg + step_deg, lo_deg, hi_deg))
+        delta_deg = next_deg - cum_deg
+        if abs(delta_deg) < .05:
+            break
+        cum_deg = next_deg
         head = _world_head(arm, LEGS[h][2])
         m = arm.matrix_world @ foot.matrix
-        world = Matrix.Translation(head) @ Matrix.Rotation(np.radians(err), 4, 'X') @ Matrix.Translation(-head) @ m
+        world = Matrix.Translation(head) @ Matrix.Rotation(np.radians(delta_deg), 4, 'X') @ Matrix.Translation(-head) @ m
         foot.matrix = arm.matrix_world.inverted() @ world
         bpy.context.view_layer.update()
-    return boot_contacts(arm, skin)[h]
+    return boot_contacts(arm, skin, regions)[h], cum_deg
+
+
+def _pedal_penetration(arm, skin, regions_r, pedal_geo):
+    """Worst downward penetration (m, >= 0) of any right-foot vertex overlapping the actual pedal mesh surface."""
+    coords, _ = mesh_world(skin)
+    fp = coords[regions_r['foot']]
+    lo, hi = pedal_geo['lo'], pedal_geo['hi']
+    over = fp[(fp[:, 0] >= lo[0]) & (fp[:, 0] <= hi[0])
+              & (fp[:, 1] >= lo[1]) & (fp[:, 1] <= hi[1])]
+    if not len(over):
+        return 0.
+    if len(pedal_geo.get('prof_y', ())):
+        surf_z = np.interp(over[:, 1], pedal_geo['prof_y'], pedal_geo['prof_z'])
+    else:
+        surf_z = np.full(len(over), pedal_geo['top'])
+    return float(max(0., float((surf_z - over[:, 2]).max())))
 
 
 def place_feet(arm, skin):
-    """Left boot flat on the floor, right boot's heel on the floor and its ball on the damper pedal.
+    """Left boot flat on the floor, right boot's heel on the floor and its metatarsal ball on the damper pedal.
 
     The seating script removes the leg IK constraints, so this drives the bones directly: a two-bone solve puts
-    the ankle where the foot has to be, then the boot is pitched until heel and ball sit at the right heights.
-    Removes earlier versions' footrest. Returns the contact geometry and the residual miss in mm.
+    the ankle where the foot has to be, then each boot's fixed heel/ball contact regions are pitched and lowered
+    into flush, non-penetrating contact with the floor and front pedal spoon. Removes earlier versions' footrest.
+    Returns the contact geometry and the residual miss in mm.
     """
     for name in OLD_STAGING:
         if bpy.data.objects.get(name) is not None:
             bpy.data.objects.remove(bpy.data.objects[name])
+    regions = _foot_regions(arm, skin)
     floor = _bounds(bpy.data.objects[FLOOR])[1][2] if bpy.data.objects.get(FLOOR) else 0.
-    lo, hi = _bounds(bpy.data.objects[PIANO_DAMPER])
-    pedal_top = float(hi[2])
-    pedal_x = float((lo[0] + hi[0]) / 2)
-    pedal_y = float(lo[1] + BALL_ON_PEDAL)
+    pedal_geo = _pedal_geometry(bpy.data.objects[PIANO_DAMPER], floor)
+    pedal_top, pedal_x, pedal_y = pedal_geo['top'], pedal_geo['x'], pedal_geo['y']
     hip_y = float(_world_head(arm, '右足').y)
     left_hip_x = float(_world_head(arm, '左足').x)
 
-    # ankle targets: x from the hip width, y from the hip (shin near vertical), z solved against the floor.
-    # The ball sits ~4 cm outboard and ~9.5 cm in front of the ankle, so aim the ankle back from the pedal.
+    # ankle targets: left foot naturally under left hip; right ankle positioned back from the pedal spoon so the
+    # metatarsal ball lands on the front spoon while the heel stays anchored on the floor behind the pedal tip.
     spec = {
-        'L': dict(x=left_hip_x - .015, y=hip_y + .424, pitch=0.),
-        'R': dict(x=pedal_x - .042, y=pedal_y - .095, pitch=float(np.degrees(np.arctan2(pedal_top - floor, .095)))),
+        'L': dict(x=left_hip_x - .015, y=hip_y + .424, target_dz=0.),
+        'R': dict(x=pedal_x - .015, y=pedal_y - .12, target_dz=pedal_top - floor),
     }
     misses = {}
     target_ball_z = {'L': float(floor), 'R': pedal_top}
     for h in ('L', 'R'):
         sx = SIDE[h]
         t = np.array([spec[h]['x'], spec[h]['y'], floor + .14], float)
-        pitch = spec[h]['pitch']
-        for _ in range(6):
+        target_dz = spec[h]['target_dz']
+        _solve_leg(arm, h, t, np.array([sx * .12, 1., .12]))
+        c0 = boot_contacts(arm, skin, regions)[h]
+        # Track ankle pitch relative to horizontal flat-sole (0 deg), invariant to pointed-toe bind poses
+        cum_deg = float(np.degrees(np.arctan2(c0['ball'][2] - c0['heel'][2], max(c0['ball'][1] - c0['heel'][1], .04))))
+        y_pullback = 0.
+        for _ in range(8):
             _solve_leg(arm, h, t, np.array([sx * .12, 1., .12]))
-            c = _pitch_foot(arm, skin, h, pitch)
-            dz = float(c['heel'][2]) - floor
-            t[2] -= dz                                                # heel onto the floor
-            foot_len = max(float(np.linalg.norm(c['ball'] - c['heel'])), 1e-3)
-            # Account for the dz shift already applied to t[2] so heel error isn't double-counted into pitch.
-            err = target_ball_z[h] - (float(c['ball'][2]) - dz)
-            pitch += float(np.degrees(np.arcsin(max(-.9, min(.9, err / foot_len)))))
-            if h == 'R':                                              # ball over the pedal, not just at its height
-                t[1] += pedal_y - float(c['ball'][1])
+            c, cum_deg = _pitch_foot(arm, skin, h, target_dz, regions, cum_deg)
+            if h == 'L':
+                dz = float(min(c['heel'][2], c['ball'][2])) - floor
+            else:
+                dz_heel = float(c['heel'][2]) - floor
+                dz_ball = float(c['ball'][2]) - pedal_top
+                dz = min(dz_heel, dz_ball)
+                # If the pitched sole behind the ball clips the pedal's front nose, slide back along -Y (up to
+                # 15 mm) instead of lifting the heel off the floor so heel stays grounded AND sole clears the tip.
+                pen = _pedal_penetration(arm, skin, regions['R'], pedal_geo)
+                if pen > .0015 and y_pullback < .015:
+                    step_back = min(pen * 1.5, .015 - y_pullback)
+                    y_pullback += step_back
+            t[2] -= dz
+            if h == 'R':                                              # ball over the front spoon (with pullback)
+                t[1] += (pedal_y - y_pullback) - float(c['ball'][1])
                 t[0] += pedal_x - float(c['ball'][0])
         _solve_leg(arm, h, t, np.array([sx * .12, 1., .12]))
-        c = _pitch_foot(arm, skin, h, pitch)
+        c, cum_deg = _pitch_foot(arm, skin, h, target_dz, regions, cum_deg)
         heel, ball = c['heel'], c['ball']
-        ball_target = np.array([pedal_x, pedal_y, target_ball_z[h]]) if h == 'R' else np.array([ball[0], ball[1], target_ball_z[h]])
+        ball_target = np.array([pedal_x, pedal_y - y_pullback, target_ball_z[h]]) if h == 'R' else np.array([ball[0], ball[1], target_ball_z[h]])
         misses[h] = float(max(np.linalg.norm(heel - np.array([heel[0], heel[1], floor])),
                               np.linalg.norm(ball - ball_target)))
-    contacts = boot_contacts(arm, skin)
+    contacts = boot_contacts(arm, skin, regions)
     contacts['floor'], contacts['miss_mm'] = floor, {h: m * 1000 for h, m in misses.items()}
     contacts['pedal_top'] = pedal_top
+    pedal_geo['y'] = float(max(pedal_geo['y_front'], min(pedal_geo['y_back'] - .02, contacts['R']['ball'][1])))
+    pedal_geo['lever'] = max(pedal_geo['y_back'] - pedal_geo['y'], .02)
+    contacts['pedal'] = pedal_geo
+    contacts['pedal_pen_mm'] = _pedal_penetration(arm, skin, regions['R'], pedal_geo) * 1000
     return contacts
 
 
@@ -210,62 +395,122 @@ def _pivot_origin(obj, pivot):
 
 
 def damper_pose(arm, skin, contacts):
-    """Rest and fully pressed (location, quaternion) of the right foot's IK target, turned about the heel tip.
+    """Rest and fully pressed quaternions of the right leg (thigh, shin, ankle), hinging cleanly about the
+    anchored heel via two-bone IK with zero ankle detachment (all bone locations stay 0).
 
-    The leg IK does not turn the boot by exactly the target's angle, so the angle is solved on the posed skin:
-    the ball of the boot goes down PEDAL_DEPTH, with the pressed damper pedal."""
+    Solved on the posed skin so the metatarsal ball drops by ``pedal['depth']`` to track the depressed pedal.
+    """
     heel, ball = contacts['R']['heel'], contacts['R']['ball']
-    bone = arm.pose.bones[FOOT_TARGET]
-    bone.rotation_mode = 'QUATERNION'
-    rest = (bone.location.copy(), bone.rotation_quaternion.copy())
-    rest_matrix = bone.matrix.copy()
+    pedal_geo = contacts.get('pedal') or _pedal_geometry(bpy.data.objects[PIANO_DAMPER], contacts.get('floor', 0.))
+    target_depth = float(pedal_geo['depth'])
+    leg_names = LEGS['R']
+    bones = [arm.pose.bones[n] for n in leg_names]
+    for b in bones:
+        b.rotation_mode = 'QUATERNION'
+        b.location = (0., 0., 0.)
+    bpy.context.view_layer.update()
+    rest_qs = [b.rotation_quaternion.copy() for b in bones]
+    foot = bones[2]
+    ankle_rest = np.array(_world_head(arm, leg_names[2]), float)
+    foot_world_rest = (arm.matrix_world @ foot.matrix).copy()
+    pole = np.array([SIDE['R'] * .12, 1., .12])
+
     coords, _ = mesh_world(skin)
-    near = np.flatnonzero((np.linalg.norm(coords[:, :2] - ball[:2], axis=1) < .015)
-                          & (np.abs(coords[:, 2] - ball[2]) < .03))
+    regions_r = contacts['R'].get('_regions')
+    pool = regions_r['ball'] if regions_r is not None else np.arange(len(coords))
+    near_mask = ((np.linalg.norm(coords[pool, :2] - ball[:2], axis=1) < .020)
+                 & (np.abs(coords[pool, 2] - ball[2]) < .030))
+    near = pool[near_mask]
     if not len(near):
-        near = np.flatnonzero(np.linalg.norm(coords[:, :2] - ball[:2], axis=1) < .015)
+        near = pool
 
-    def drop(angle):
+    def apply_press(angle):
         turn = Matrix.Translation(Vector(heel)) @ Matrix.Rotation(-angle, 4, 'X') @ Matrix.Translation(-Vector(heel))
-        bone.matrix = arm.matrix_world.inverted() @ turn @ arm.matrix_world @ rest_matrix
+        ankle_target = np.array(turn @ Vector(ankle_rest), float)
+        _solve_leg(arm, 'R', ankle_target, pole)
+        # Keep the boot's exact world orientation rotated by -angle about X while pinned at the IK ankle head
+        new_head = _world_head(arm, leg_names[2])
+        rot_world = turn.to_3x3().to_4x4() @ foot_world_rest.to_3x3().to_4x4()
+        target_world = Matrix.Translation(new_head) @ rot_world
+        foot.matrix = arm.matrix_world.inverted() @ target_world
+        foot.location = (0., 0., 0.)
         bpy.context.view_layer.update()
-        return ball[2] - mesh_world(skin)[0][near, 2].min()
+        return float(ball[2] - mesh_world(skin)[0][near, 2].min())
 
-    angle = PEDAL_DEPTH / max(ball[1] - heel[1], 1e-3)
-    for _ in range(4):                     # the drop is nearly proportional to the angle: rescale
-        got = drop(angle)
-        if got < 1e-5:                     # the foot did not move: rescaling would blow the angle up
+    angle = float(np.arcsin(np.clip(target_depth / max(float(ball[1] - heel[1]), .04), 0., .5)))
+    for _ in range(5):
+        got = apply_press(angle)
+        if got < 1e-5:
             print('damper: foot does not follow, press skipped', flush=True)
             angle = 0.
             break
-        angle = min(angle * PEDAL_DEPTH / got, float(np.radians(20.)))
-    reached = drop(angle)
-    pressed = (bone.location.copy(), bone.rotation_quaternion.copy())
-    bone.location, bone.rotation_quaternion = rest
+        angle = float(min(angle * target_depth / got, np.radians(25.)))
+    reached = apply_press(angle)
+    pressed_qs = [b.rotation_quaternion.copy() for b in bones]
+    for b, q in zip(bones, rest_qs):
+        b.rotation_quaternion = q
+        b.location = (0., 0., 0.)
     bpy.context.view_layer.update()
-    return rest, pressed, angle, reached
+    return rest_qs, pressed_qs, angle, reached
+
+
+def _pedal_quaternions(piano, pedal_geo):
+    """Rest and fully depressed local quaternions of the piano damper object, rotating cleanly about its back
+    pivot and the WORLD +X axis (invariant to parent transforms and object local axes)."""
+    pivot = Vector(pedal_geo['pivot'])
+    _pivot_origin(piano, pivot)
+    piano.rotation_mode = 'QUATERNION'
+    bpy.context.view_layer.update()
+    rest_q = piano.rotation_quaternion.copy()
+    rest_world = piano.matrix_world.copy()
+    target_depth = float(pedal_geo['depth'])
+    # Tip points toward -Y from the back pivot, so +angle around world +X pitches the front spoon downward (-Z).
+    angle = float(np.arcsin(np.clip(target_depth / max(pedal_geo['lever'], .02), 0., .5)))
+    # Refine once on the actual mesh at the spoon contact point
+    pts0 = np.array([list(rest_world @ v.co) for v in piano.data.vertices], float)
+    near = np.flatnonzero(np.abs(pts0[:, 1] - pedal_geo['y']) < .015)
+    if not len(near):
+        near = np.arange(len(pts0))
+    z0 = float(pts0[near, 2].max())
+    for _ in range(3):
+        rot_world = Matrix.Translation(pivot) @ Matrix.Rotation(angle, 4, 'X') @ Matrix.Translation(-pivot)
+        piano.matrix_world = rot_world @ rest_world
+        bpy.context.view_layer.update()
+        pts1 = np.array([list(piano.matrix_world @ v.co) for v in piano.data.vertices], float)
+        got = z0 - float(pts1[near, 2].max())
+        if got < 1e-5:
+            break
+        angle = float(min(angle * target_depth / got, np.radians(25.)))
+    pressed_q = piano.rotation_quaternion.copy()
+    # Measure actual achieved drop at the spoon
+    pts_end = np.array([list(piano.matrix_world @ v.co) for v in piano.data.vertices], float)
+    pedal_drop = z0 - float(pts_end[near, 2].max())
+    piano.rotation_quaternion = rest_q
+    bpy.context.view_layer.update()
+    return rest_q, pressed_q, angle, pedal_drop
 
 
 def animate_damper(arm, skin, contacts, frames, depth, intervals, fps, write_curve):
-    """Foot and piano pedal follow ``depth``; the piano pedal also carries the exact pedal state
-    as the custom property ``damper`` (0/1, constant between source events) for a sound engine."""
+    """Foot (via right leg FK/IK quaternions, zero ankle detachment) and piano pedal (world-space quaternion
+    about its back pivot) follow ``depth``; the piano pedal also carries the exact pedal state as custom
+    property ``damper`` (0/1, constant between source events) for a sound engine."""
     depth = np.asarray(depth, float)[:, None]
-    (rest_loc, rest_q), (pressed_loc, pressed_q), angle, reached = damper_pose(arm, skin, contacts)
-    bone = arm.pose.bones[FOOT_TARGET]
-    write_curve(bone, 'location', frames, np.array(rest_loc) + depth * (np.array(pressed_loc) - np.array(rest_loc)))
-    q0, q1 = np.array(rest_q), np.array(pressed_q)
-    q1 = q1 if q0 @ q1 >= 0 else -q1
-    q = q0 + depth * (q1 - q0)
-    write_curve(bone, 'rotation_quaternion', frames, q / np.linalg.norm(q, axis=1, keepdims=True))
+    rest_qs, pressed_qs, angle, reached = damper_pose(arm, skin, contacts)
+    for name, q_rest, q_press in zip(LEGS['R'], rest_qs, pressed_qs):
+        bone = arm.pose.bones[name]
+        bone.rotation_mode = 'QUATERNION'
+        q0, q1 = np.array(q_rest), np.array(q_press)
+        q1 = q1 if q0 @ q1 >= 0 else -q1
+        q = q0 + depth * (q1 - q0)
+        write_curve(bone, 'rotation_quaternion', frames, q / np.linalg.norm(q, axis=1, keepdims=True))
     piano = bpy.data.objects[PIANO_DAMPER]
-    corners = np.array([list(piano.matrix_world @ Vector(c)) for c in piano.bound_box])
-    lo, hi = corners.min(0), corners.max(0)
-    _pivot_origin(piano, ((lo[0] + hi[0]) / 2, hi[1], (lo[2] + hi[2]) / 2))
-    piano.rotation_mode = 'XYZ'
-    rest_x = piano.rotation_euler.x
-    # its tip points at the player (-y), so the same press is the opposite turn; divide by the real contact lever arm
-    lever = max(float(hi[1] - (lo[1] + BALL_ON_PEDAL)), 0.02)
-    write_curve(piano, 'rotation_euler', frames, rest_x + depth[:, 0] * PEDAL_DEPTH / lever, index=0)
+    piano.animation_data_clear()
+    pedal_geo = contacts.get('pedal') or _pedal_geometry(piano, contacts.get('floor', 0.))
+    p_rest_q, p_press_q, p_angle, p_drop = _pedal_quaternions(piano, pedal_geo)
+    q0, q1 = np.array(p_rest_q), np.array(p_press_q)
+    q1 = q1 if q0 @ q1 >= 0 else -q1
+    pq = q0 + depth * (q1 - q0)
+    write_curve(piano, 'rotation_quaternion', frames, pq / np.linalg.norm(pq, axis=1, keepdims=True))
     from thumb_driver import animation_curves
     if piano.animation_data and piano.animation_data.action:
         for curve in list(animation_curves(piano)):
@@ -283,4 +528,10 @@ def animate_damper(arm, skin, contacts, frames, depth, intervals, fps, write_cur
         if curve.data_path == '["damper"]':
             for point in curve.keyframe_points:
                 point.interpolation = 'CONSTANT'
-    return dict(press_angle_deg=float(np.degrees(angle)), ball_drop_mm=float(reached * 1000))
+    return dict(
+        press_angle_deg=float(np.degrees(angle)),
+        ball_drop_mm=float(reached * 1000),
+        pedal_angle_deg=float(np.degrees(p_angle)),
+        pedal_drop_mm=float(p_drop * 1000),
+        pedal_pen_mm=float(contacts.get('pedal_pen_mm', 0.)),
+    )

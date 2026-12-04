@@ -54,31 +54,54 @@ mine = set()
 for h in 'LR':
     hb = rig['hands'][h]['bones']; mine |= {hb[r] for r in ('upper', 'elbow', 'wrist', 'twist')}
     for d, f in rig['hands'][h]['fingers'].items(): mine |= set(f['names'])
-if rig.get('torso'): mine.add(rig['torso']['bone'])
-# The damper pedal: the extender pedal turns with the depth curve; the piano pedal's 'damper' state switches exactly
-# at the source pedal events (what a sound engine reads).
+if rig.get('torso'):
+    mine.add(rig['torso']['bone'])
+    for b in rig['torso'].get('spine', []): mine.add(b['bone'])
+    if 'neck' in rig['torso']: mine.add(rig['torso']['neck']['bone'])
+    if rig['torso'].get('slide_bone'): mine.add(rig['torso']['slide_bone'])
+    mine.add('腰')
+    for s in rig['torso'].get('shoulders', {}).values(): mine.add(s['bone'])
+if rig.get('eyes'):
+    for k in ('head', 'L', 'R'):
+        if rig['eyes'].get(k): mine.add(rig['eyes'][k]['bone'])
+# The damper pedal: the piano pedal turns in world space (quaternion) with the depth curve, the right leg
+# follows via quaternion curves with zero ankle detachment, and the piano pedal's 'damper' state switches
+# exactly at the source pedal events (what a sound engine reads).
 pedal = []
 if 'damper' in z.files:
-    mine.add(ST.FOOT_TARGET)
-    lever = [fc for fc in curves(bpy.data.objects[ST.LEVERS['R']]) if fc.data_path == 'rotation_euler' and fc.array_index == 0]
-    got = np.array([lever[0].evaluate(f) for f in frames]) if lever else np.zeros(len(frames))
-    err = np.abs(got + z['damper'] * ST.PEDAL_DEPTH / ST.LEVER_BACK).max()
-    if err > 1e-5: pedal.append(f'extender pedal off the depth curve by {err:.2e} rad')
-    state = [fc for fc in curves(bpy.data.objects[ST.PIANO_DAMPER]) if fc.data_path == '["damper"]']
-    events = sorted([(b, 1.) for b, e in z['damper_intervals']] + [(e, 0.) for b, e in z['damper_intervals'] if np.isfinite(e)])
-    if not state: pedal.append('no damper state on the piano pedal')
+    mine.update(ST.LEGS['R'])
+    damper_ob = bpy.data.objects.get(ST.PIANO_DAMPER)
+    if damper_ob is None:
+        pedal.append(f'missing damper pedal object {ST.PIANO_DAMPER}')
     else:
-        for sec, value in events:
-            f = 1 + sec * fps
-            if abs(state[0].evaluate(f + .01) - value) > 1e-6 or (f > 1.02 and abs(state[0].evaluate(f - .01) - (1 - value)) > 1e-6):
-                pedal.append(f'damper state wrong at {sec:.3f} s'); break
-    foot = [fc for fc in curves(arm_ob) if fc.data_path.startswith(f'pose.bones["{ST.FOOT_TARGET}"]')] if (arm_ob := next((o for o in bpy.data.objects if o.type == 'ARMATURE'), None)) else []
-    if len(foot) != 7: pedal.append(f'{len(foot)} foot curves (want location + quaternion)')
+        q_curves = [fc for fc in curves(damper_ob) if fc.data_path == 'rotation_quaternion']
+        if len(q_curves) != 4:
+            pedal.append(f'{len(q_curves)} damper quaternion curves (want 4)')
+        elif len(z['damper_intervals']):
+            vals = np.array([[fc.evaluate(f) for fc in sorted(q_curves, key=lambda c: c.array_index)] for f in frames])
+            if float(np.abs(vals - vals[0]).max()) < 1e-4:
+                pedal.append('damper pedal quaternion never moves despite pedal intervals')
+        state = [fc for fc in curves(damper_ob) if fc.data_path == '["damper"]']
+        events = sorted([(b, 1.) for b, e in z['damper_intervals']] + [(e, 0.) for b, e in z['damper_intervals'] if np.isfinite(e)])
+        if not state: pedal.append('no damper state on the piano pedal')
+        else:
+            for sec, value in events:
+                f = 1 + sec * fps
+                if abs(state[0].evaluate(f + .01) - value) > 1e-6 or (f > 1.02 and abs(state[0].evaluate(f - .01) - (1 - value)) > 1e-6):
+                    pedal.append(f'damper state wrong at {sec:.3f} s'); break
+    arm_ob = next((o for o in bpy.data.objects if o.type == 'ARMATURE'), None)
+    for bname in ST.LEGS['R']:
+        q_b = [fc for fc in curves(arm_ob) if fc.data_path == f'pose.bones["{bname}"].rotation_quaternion'] if arm_ob else []
+        if len(q_b) != 4:
+            pedal.append(f'{bname}: {len(q_b)} quaternion curves (want 4)')
+    loc_foot = [fc for fc in curves(arm_ob) if fc.data_path == f'pose.bones["{ST.FOOT_TARGET}"].location'] if arm_ob else []
+    if loc_foot:
+        pedal.append(f'{ST.FOOT_TARGET} has {len(loc_foot)} location curves (want 0: no ankle detachment)')
     print('PEDAL intervals', len(z['damper_intervals']), 'problems:', len(pedal))
     for p in pedal: print('PEDAL problem', p)
 others = []
 for ob in bpy.data.objects:
-    if ob.name.startswith('key_') or ('damper' in z.files and ob.name in (ST.LEVERS['R'], ST.PIANO_DAMPER)): continue
+    if ob.name.startswith('key_') or ('damper' in z.files and ob.name == ST.PIANO_DAMPER): continue
     fcs = curves(ob)
     if not fcs: continue
     paths = {fc.data_path for fc in fcs}

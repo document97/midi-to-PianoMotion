@@ -59,9 +59,9 @@ Only the algorithm. The character, piano and scene models used during developmen
 Motion is solved for a specific model. MMD bone-name conventions are mapped out of the box, and other characters can be adapted via config and environment variables. You need:
 
 - **A Blender scene** with:
-  - an armature using MMD (Japanese) bone names (such as `左手首`, `右ひじ`, `左親指０`, `上半身`, `右足ＩＫ`) and the mesh it deforms. The scene may hold only one such armature (head/eye bones and blink shape keys are auto-detected by `rig_export.py` when present);
+  - an armature using MMD (Japanese) bone names (such as `左手首`, `右ひじ`, `左親指０`, `上半身`, `右足首`) and the mesh it deforms. The scene may hold only one such armature (head/eye bones and blink shape keys are auto-detected by `rig_export.py` when present); bake the seated leg pose onto FK leg bones and remove active leg IK constraints (`左足ＩＫ`/`右足ＩＫ`, etc.) and external MMD rigidbody track constraints (such as `mmd_bonetrack`) during model adaptation;
   - 88 key objects named `key_21` … `key_108` (MIDI pitch);
-  - a bench object `bench_seat` (legs `bench_leg*`), the piano's sustain pedal object (default in `PIANO_DAMPER` in `performer/staging.py`) and a floor object `floor` (without one the floor is at height 0). All of these object names can be overridden via environment variables without editing source files.
+  - a bench object `bench_seat` (legs `bench_leg*`), a keybed clearance mesh (default `piano_part_000`, override with `PIANOMOTION_KEYBED`), the piano's sustain pedal object (default in `PIANO_DAMPER` in `performer/staging.py`) and a floor object `floor` (without one the floor is at height 0). All of these object names can be overridden via environment variables without editing source files.
 - **`pianist/hand_calibration.json`**: for every finger, the bone names, joint axes and directions, the neutral pose, the joint ranges and the contact area on the finger pad (`schema: all-digit-calibration`, read by `performer/kinematics.py`, `performer/rig_export.py` and `performer/blender_main.py`; override with `PIANOMOTION_HAND_CALIBRATION`). There is no tool in the repository that generates it; fill it in for your own model.
 - **Two tables in `pianist/inputs/instrument/`**: `keyboard.json` holds the key positions of the development scene's piano; `pad_reach_conservative.json` holds each finger pad's conservative reach radius from the wrist; ROM envelopes are sampled directly from the exported rig via `python -m performer.hand_ranges` (override with `PIANOMOTION_ENVELOPES` / `PIANOMOTION_ENVELOPES_OUT` / `PIANOMOTION_RADII`).
 - **Seating & scaling**: defaults come from `DEFAULT_SEATING`, `CHARACTER_SCALE` and `HAND_SCALE` in `performer/rig_export.py` (see "Problems encountered during development"), and can be overridden via `PIANOMOTION_SEAT`, `PIANOMOTION_CHARACTER_SCALE` and `PIANOMOTION_HAND_SCALE` without editing source code (keep values identical between `rig_export.py` and `blender_main.py`).
@@ -121,7 +121,8 @@ The output folder holds:
 | `PIANOMOTION_CHARACTER_SCALE` / `PIANOMOTION_HAND_SCALE` | override character overall scale / hand scale (must match between `rig_export.py` and `blender_main.py`) |
 | `PIANOMOTION_SEAT` | custom seating offset `x,y,z` (metres), defaults to `DEFAULT_SEATING` |
 | `PIANOMOTION_BENCH` / `PIANOMOTION_BENCH_LEGS` | override bench seat object name (default `bench_seat`) and comma-separated leg names |
-| `PIANOMOTION_DAMPER` / `PIANOMOTION_FLOOR` | override sustain pedal object name and floor object name (default `floor`) |
+| `PIANOMOTION_DAMPER` / `PIANOMOTION_FLOOR` / `PIANOMOTION_KEYBED` | override sustain pedal object name, floor object name (default `floor`) and keybed clearance object name (default `piano_part_000`) |
+| `PIANOMOTION_PEDAL_DEPTH` | override sustain pedal travel depth in metres (default target `0.020`, adaptively capped by pedal-to-floor clearance) |
 | `PIANOMOTION_BODY_STILL` | scale upper-body lean and bench slide (`0`..`1`, default `1` restrained; `0` restores full travel) |
 | `PIANOMOTION_LAP_CONTACT` / `PIANOMOTION_LAP_SLIDE_FOLLOW` | toggle automatic thigh-surface lap rest fitting (default `1`) and resting-hand bench-slide follow ratio (default `0.91`) |
 

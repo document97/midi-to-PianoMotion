@@ -209,27 +209,65 @@ def drop_default_cube():
 
 
 def strip_mmd_helpers():
-    """Remove the MMD physics display junk: joint/rigidbody Empties plus their tiny display meshes.
+    """Remove unused MMD physics display junk: joint/rigidbody Empties plus their tiny display meshes.
 
-    Empties never render, so a render check looks clean while the viewport shows ~540 small green
-    arrows arranged along the character's rest pose - i.e. a second, standing person next to the
-    seated one. They carry no animation, no weights and no parenting that matters, so they go.
+    Protects every object (and its parent chain) still referenced by active constraints, modifiers, or
+    non-helper children so user scene wrappers (e.g. piano/camera roots) and unbaked rigidbody rigs are
+    never silently broken.
     """
-    keep = {'GrandPiano_Placement', 'joints', 'rigidbodies'}
     pattern = re.compile(r'^[0-9A-Z]{3}_')
-    doomed = []
-    for ob in list(bpy.data.objects):
-        if ob.name in keep:
+    protected = set()
+
+    def protect_chain(ob):
+        cur = ob
+        while cur is not None and cur not in protected:
+            protected.add(cur)
+            cur = cur.parent
+
+    # 1. Protect targets of any active pose-bone constraint, object constraint, or modifier
+    ext_rig_targets = 0
+    for ob in bpy.data.objects:
+        if ob.type == 'ARMATURE':
+            for pb in ob.pose.bones:
+                for c in pb.constraints:
+                    if not c.mute and getattr(c, 'target', None) is not None and c.target is not ob:
+                        protect_chain(c.target)
+                        ext_rig_targets += 1
+        for c in ob.constraints:
+            if not c.mute and getattr(c, 'target', None) is not None:
+                protect_chain(c.target)
+        for m in ob.modifiers:
+            for attr in ('object', 'target'):
+                tgt = getattr(m, attr, None)
+                if isinstance(tgt, bpy.types.Object):
+                    protect_chain(tgt)
+
+    # 2. Identify candidate MMD helper empties & tiny hidden display meshes
+    containers = {'joints', 'rigidbodies'}
+    candidates = set()
+    for ob in bpy.data.objects:
+        if ob.name in containers:
             continue
         if ob.type == 'EMPTY' and (pattern.match(ob.name) or ob.name == 'actual_面部定位'):
-            doomed.append(ob)
+            candidates.add(ob)
         elif ob.type == 'MESH' and ob.hide_render and len(ob.data.vertices) <= 50 and pattern.match(ob.name):
-            doomed.append(ob)
+            candidates.add(ob)
+
+    # 3. Any non-candidate scene object (meshes, cameras, lights, armatures, etc.) protects its parent chain
+    for ob in bpy.data.objects:
+        if ob not in candidates and ob.name not in containers:
+            protect_chain(ob.parent)
+
+    doomed = [ob for ob in candidates if ob not in protected]
+    if ext_rig_targets:
+        print(f'WARNING: armature has {ext_rig_targets} active external constraint(s) (e.g. MMD rigidbody track); '
+              'keeping referenced empties intact — bake and remove external rigidbody constraints during model adaptation.',
+              flush=True)
     for ob in doomed:
         bpy.data.objects.remove(ob, do_unlink=True)
-    for name in ('joints', 'rigidbodies'):
+    for name in containers:
         ob = bpy.data.objects.get(name)
-        if ob is not None and not ob.children:
+        if ob is not None and ob not in protected and not ob.children:
             bpy.data.objects.remove(ob, do_unlink=True)
     print(f'STRIPPED {len(doomed)} MMD helper objects', flush=True)
 

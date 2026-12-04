@@ -59,9 +59,9 @@
 动作是针对具体模型求解的。MMD 模型作为一种常用的格式我在开发时进行了部分名称的映射适配，也支持通过配置和环境变量适配其他角色。使用前需要准备：
 
 - **Blender 场景**，包含：
-  - 一个使用 MMD（日文）骨骼名的骨架（如 `左手首`、`右ひじ`、`左親指０`、`上半身`、`右足ＩＫ`），以及它驱动的网格。场景里只能有一个这样的骨架（如果包含头部/眼球骨骼与眨眼形态键，`rig_export.py` 会自动检测用于眼神与眨眼驱动）；
+  - 一个使用 MMD（日文）骨骼名的骨架（如 `左手首`、`右ひじ`、`左親指０`、`上半身`、`右足首`），以及它驱动的网格。场景里只能有一个这样的骨架（如果包含头部/眼球骨骼与眨眼形态键，`rig_export.py` 会自动检测用于眼神与眨眼驱动）；请先在适配阶段将角色坐姿烘焙到 FK 腿骨、移除启用的腿部 IK 约束（`左足ＩＫ`/`右足ＩＫ` 等）与第三方 MMD 刚体外链约束（如 `mmd_bonetrack`）；
   - 88 个琴键对象，命名为 `key_21` … `key_108`（MIDI 音高）；
-  - 琴凳对象 `bench_seat`（凳腿 `bench_leg*`）、钢琴的延音踏板对象（默认名写在 `performer/staging.py` 的 `PIANO_DAMPER`）、地板对象 `floor`（没有时地面高度按 0）。以上对象名均可通过环境变量覆盖，无需改源码。
+  - 琴凳对象 `bench_seat`（凳腿 `bench_leg*`）、琴键底板碰撞对象（默认 `piano_part_000`，可用 `PIANOMOTION_KEYBED` 覆盖）、钢琴的延音踏板对象（默认名写在 `performer/staging.py` 的 `PIANO_DAMPER`）、地板对象 `floor`（没有时地面高度按 0）。以上对象名均可通过环境变量覆盖，无需改源码。
 - **`pianist/hand_calibration.json`**：每根手指的骨骼名、关节轴和方向、中性姿态、关节活动范围，以及指腹上的接触区域（`schema: all-digit-calibration`，由 `performer/kinematics.py`、`performer/rig_export.py` 和 `performer/blender_main.py` 读取，可用 `PIANOMOTION_HAND_CALIBRATION` 指定自定义文件）。仓库里没有生成它的工具，需要按自己的模型填写。
 - **`pianist/inputs/instrument/` 里的两张表**：`keyboard.json` 是开发场景钢琴的琴键位置；`pad_reach_conservative.json` 是每根手指指腹离手腕的保守可达半径；包络表可由 `python -m performer.hand_ranges` 直接从导出的 rig 采样生成（可用 `PIANOMOTION_ENVELOPES` / `PIANOMOTION_ENVELOPES_OUT` / `PIANOMOTION_RADII` 指向自定义角色表）。
 - **座位与缩放**：默认使用 `performer/rig_export.py` 中的 `DEFAULT_SEATING`、`CHARACTER_SCALE`、`HAND_SCALE`（见“开发时遇到的问题”），换角色时可直接用环境变量 `PIANOMOTION_SEAT`、`PIANOMOTION_CHARACTER_SCALE`、`PIANOMOTION_HAND_SCALE` 覆盖，无需改动源码（导出 rig 与烘焙 `.blend` 时需保持一致）。
@@ -121,7 +121,8 @@ blender -b ../output/your_piece/performer.blend --python checks/blend_audit.py -
 | `PIANOMOTION_CHARACTER_SCALE` / `PIANOMOTION_HAND_SCALE` | 覆盖角色整体缩放 / 手部缩放（导出 rig 与烘焙 `.blend` 时需保持一致） |
 | `PIANOMOTION_SEAT` | 自定义座位偏移 `x,y,z`（米），默认沿用 `DEFAULT_SEATING` |
 | `PIANOMOTION_BENCH` / `PIANOMOTION_BENCH_LEGS` | 覆盖琴凳面对象名（默认 `bench_seat`）与凳腿对象名列表（逗号分隔） |
-| `PIANOMOTION_DAMPER` / `PIANOMOTION_FLOOR` | 覆盖钢琴延音踏板对象名与地板对象名（默认 `floor`） |
+| `PIANOMOTION_DAMPER` / `PIANOMOTION_FLOOR` / `PIANOMOTION_KEYBED` | 覆盖钢琴延音踏板对象名、地板对象名（默认 `floor`）与琴键底板对象名（默认 `piano_part_000`） |
+| `PIANOMOTION_PEDAL_DEPTH` | 覆盖延音踏板下压行程（米）；默认目标 `0.020`（20 mm）并按踏板底面离地余量自适应限幅 |
 | `PIANOMOTION_BODY_STILL` | 控制演奏时上身倾侧与挪凳幅度（`0`～`1`，默认 `1` 偏克制，`0` 恢复全幅摆动） |
 | `PIANOMOTION_LAP_CONTACT` / `PIANOMOTION_LAP_SLIDE_FOLLOW` | 开关曲首曲尾自动贴腿拟合（默认 `1`）及静置手跟随挪凳比例（默认 `0.91`） |
 
