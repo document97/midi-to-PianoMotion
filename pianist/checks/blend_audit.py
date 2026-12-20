@@ -177,8 +177,10 @@ def main(argv=None):
     if len(sounds) != 1:
         problems.append(f'{len(sounds)} sound strips (want the run preview only)')
     for s in sounds:
-        if s.frame_final_start != 1 or s.frame_offset_start != 0:
-            problems.append(f'sound starts at frame {s.frame_final_start} (offset {s.frame_offset_start}), motion t=0 is frame 1')
+        s_start = s.left_handle if hasattr(s, 'left_handle') else s.frame_final_start
+        s_offset = s.left_handle_offset if hasattr(s, 'left_handle_offset') else s.frame_offset_start
+        if s_start != 1 or s_offset != 0:
+            problems.append(f'sound starts at frame {s_start} (offset {s_offset}), motion t=0 is frame 1')
         if not s.sound.packed_file:
             problems.append('sound not packed')
         wav = run / 'preview.wav'

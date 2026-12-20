@@ -316,6 +316,28 @@ class TestAuditRegressions(unittest.TestCase):
         dot = abs(float(np.dot(q_single['spine_root'], q_batch['spine_root'][0])))
         self.assertGreater(dot, 1.0 - 1e-6)
 
+    def test_lap_contact_no_unbound_hip_and_blender53_strip_props(self):
+        """PR #4 follow-up: lap_contact.fit_lap_poses must not reference removed hip_l/hip_r;
+        Blender 5.3+ SoundStrip props (duration/left_handle/left_handle_offset) must precede deprecated names."""
+        import ast
+        from pathlib import Path
+
+        pianist_root = Path(__file__).resolve().parents[1]
+        lap_src = (pianist_root / 'performer' / 'lap_contact.py').read_text(encoding='utf-8')
+        tree = ast.parse(lap_src)
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'fit_lap_poses')
+        loaded = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        stored = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        for removed in ('hip_l', 'hip_r'):
+            self.assertFalse(removed in loaded and removed not in stored, f'Unbound {removed} in fit_lap_poses')
+
+        bm_src = (pianist_root / 'performer' / 'blender_main.py').read_text(encoding='utf-8')
+        self.assertIn("hasattr(strip, 'duration')", bm_src)
+
+        ba_src = (pianist_root / 'checks' / 'blend_audit.py').read_text(encoding='utf-8')
+        self.assertIn("hasattr(s, 'left_handle')", ba_src)
+        self.assertIn("hasattr(s, 'left_handle_offset')", ba_src)
+
 
 if __name__ == '__main__':
     unittest.main()

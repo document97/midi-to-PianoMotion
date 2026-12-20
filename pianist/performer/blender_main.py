@@ -233,7 +233,7 @@ def add_audio(wav):
     # The base scene plays every frame ('NONE'): a viewport slower than the frame rate then falls behind the
     # sound, which seems early. Sync to audio drops frames instead, so keys and sound stay together.
     scene.sync_mode = 'AUDIO_SYNC'
-    return strip.frame_final_duration
+    return strip.duration if hasattr(strip, 'duration') else strip.frame_final_duration
 
 
 def native_check(skin, rig_path, motion, frames):
