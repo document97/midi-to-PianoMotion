@@ -147,12 +147,15 @@ def _neck_world_transforms(times, torso):
         t = float(t)
         cap = torso._cap(t)
         lean_res = torso._lean(t, cap, smooth=True)
-        shift, turn, offset = lean_res[0], lean_res[1], lean_res[2]
+        if len(lean_res) == 4:
+            shift, tilt_rad, turn, offset = lean_res[0], lean_res[1], lean_res[2], lean_res[3]
+        else:
+            shift, tilt_rad, turn, offset = lean_res[0], None, lean_res[1], lean_res[2]
         sway = torso._sway(t)
-        chain = spine_transforms(shift, turn, heads, neck_head, torso.height, offset, sway)
+        chain = spine_transforms(shift, turn, heads, neck_head, torso.height, offset, sway, tilt_rad=tilt_rad)
         transform = chain[-1]
-        lean_only = (spine_transforms(shift, turn, heads, neck_head, torso.height, sway=sway)[-1][:3, :3]
-                     @ np.linalg.inv(spine_transforms(0.0, 0.0, heads, neck_head, torso.height, sway=sway)[-1][:3, :3]))
+        lean_only = (spine_transforms(shift, turn, heads, neck_head, torso.height, sway=sway, tilt_rad=tilt_rad)[-1][:3, :3]
+                     @ np.linalg.inv(spine_transforms(0.0, 0.0, heads, neck_head, torso.height, sway=sway, tilt_rad=0.0 if tilt_rad is not None else None)[-1][:3, :3]))
         steady_r = _half(lean_only, HEAD_STEADY).T
         neck_moved = (transform @ np.r_[neck_head, 1.0])[:3]
         out[i] = _about(neck_moved, steady_r) @ transform

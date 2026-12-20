@@ -7,7 +7,8 @@ import numpy as np
 from scipy.interpolate import BSpline
 
 from midi_input.damper import DamperClock, infer_pedal
-from performer.eyes import _hand_events
+from performer.eyes import _hand_events, _neck_world_transforms
+from performer.torso import Torso
 from performer.livelier_faster_rewrite import kernels as K
 from performer.livelier_faster_rewrite.intro_outro import V2WristPath, _IntroOutroPath
 from performer.livelier_faster_rewrite.note_prep import build_adaptive_bspline
@@ -264,6 +265,56 @@ class TestAuditRegressions(unittest.TestCase):
         """band_levels handles short/empty audio (< FRAME samples) without raising."""
         out = fidelity.band_levels(np.zeros((100, 2), dtype=np.float64))
         self.assertEqual(out.shape, (0, len(fidelity.EDGES) - 1))
+
+    def test_eyes_neck_fallback_4tuple_and_torso_pose_no_neck(self):
+        """_neck_world_transforms unpacks 4-tuple _lean() cleanly and Torso.pose() skips neck when absent."""
+        # 1. Legacy _neck_world_transforms fallback (stub with 4-tuple _lean, no neck_world/pose_batch)
+        torso_stub = SimpleNamespace(
+            spine=[{'head': np.array([0.0, -0.35, 0.85])}, {'head': np.array([0.0, -0.35, 1.05])}],
+            neck={'head': np.array([0.0, -0.35, 1.25])},
+            height=0.40,
+            _cap=lambda t: 1.0,
+            _lean=lambda t, cap, smooth=True: (0.02, 0.03, 0.04, np.array([0.05, 0.0, 0.0])),
+            _sway=lambda t: 0.01,
+        )
+        mats = _neck_world_transforms(np.array([0.0, 0.5]), torso_stub)
+        self.assertEqual(mats.shape, (2, 4, 4))
+        self.assertTrue(np.all(np.isfinite(mats)))
+        # Slide offset (+0.05 m along X) must propagate into world translation
+        self.assertGreater(float(mats[0, 0, 3]), 0.04)
+
+        # 2. Torso.pose() without 'neck' must not overwrite spine[0]'s lean quaternion with neck counter-rotation
+        ref_l = np.array([
+            [1.0, 0.0, 0.0, -0.16],
+            [0.0, 1.0, 0.0, -0.35],
+            [0.0, 0.0, 1.0, 1.18],
+            [0.0, 0.0, 0.0, 1.0],
+        ])
+        ref_r = np.array([
+            [1.0, 0.0, 0.0, +0.16],
+            [0.0, 1.0, 0.0, -0.35],
+            [0.0, 0.0, 1.0, 1.18],
+            [0.0, 0.0, 0.0, 1.0],
+        ])
+        t_data = {
+            'bone': 'spine_root',
+            'pivot': [0.0, -0.35, 0.85],
+            'pre': np.eye(4).tolist(),
+            'world': np.eye(4).tolist(),
+            'reference': {'L': ref_l.tolist(), 'R': ref_r.tolist()},
+            'shoulders': {},
+        }
+        arm_stub = lambda side, ref_m: SimpleNamespace(
+            side=side, l1=0.28, l2=0.26, pre_upper_world=ref_m,
+        )
+        t_no_neck = Torso(t_data, {'L': arm_stub(-1.0, ref_l), 'R': arm_stub(+1.0, ref_r)}, calm_still=True)
+        self.assertFalse(t_no_neck.has_neck)
+        t_no_neck.set_notes([], 0.0, 2.0, None, [(0.2, 1.8, 80.0, +1.0, 0.28, 0.88)], None)
+        q_single, _, _, _ = t_no_neck.pose(0.8)
+        q_batch = t_no_neck.pose_batch(np.array([0.8]))[0]
+        self.assertIn('spine_root', q_single)
+        dot = abs(float(np.dot(q_single['spine_root'], q_batch['spine_root'][0])))
+        self.assertGreater(dot, 1.0 - 1e-6)
 
 
 if __name__ == '__main__':

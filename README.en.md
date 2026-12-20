@@ -11,7 +11,7 @@ Give it a MIDI file and a 3D character plays it on a piano in Blender:
 
 This is a pure-Python + Numba algorithmic solver (no training data, no neural network). Everything runs on the CPU in `float64`, compiled to machine code via `numba` (`@njit(nogil=True)` scheduled by a zero-OpenMP dual-layer thread pool). On an 8-core / 16-thread CPU, a ~244-second, ~3,000-note dense piece solves in about **1.5–2.5 minutes** end-to-end (a major speedup and quality leap over v2).
 
-> **Branches:** The latest release lives on **`livelier-faster-rewrite`** (v3 coupled 26-DOF spacetime engine `livelier_faster_rewrite`: joint wrist-finger optimization, multi-regime hand shapes & `MusicalIntent` phrasing dynamics, 3-axis damped soft wrist, black-key idle-hover clearance & thumb-index anti-crowding, waist-first torso & anti-head-shaking eye-head-hand anticipation, `L_over_R` hand crossing, slice caching, and 76 unit tests; technical details in [`pianist/performer/livelier_faster_rewrite/README.md`](pianist/performer/livelier_faster_rewrite/README.md)). Previous generations remain preserved on `fp32-numba` (v2) and `fp64` (v1).
+> **Branches:** The latest release lives on **`livelier-faster-rewrite`** (v3 coupled 26-DOF spacetime engine `livelier_faster_rewrite`: joint wrist-finger optimization, multi-regime hand shapes & `MusicalIntent` phrasing dynamics, 3-axis damped soft wrist, black-key idle-hover clearance & thumb-index anti-crowding, waist-first torso & anti-head-shaking eye-head-hand anticipation, `L_over_R` hand crossing, slice caching, and 78 unit tests; technical details in [`pianist/performer/livelier_faster_rewrite/README.md`](pianist/performer/livelier_faster_rewrite/README.md)). Previous generations remain preserved on `fp32-numba` (v2) and `fp64` (v1).
 >
 > **Demo video (v2 algorithm / `fp32-numba` branch):** https://www.bilibili.com/video/BV1pr1jzEEHk/
 >
@@ -46,7 +46,7 @@ Only the algorithm. The character, piano and scene models used during developmen
 | `pianist/lib/` | Blender-side arm, thumb and body drivers, key geometry and curve writing |
 | `pianist/checks/` | `blend_audit.py` (runs inside Blender to verify `.blend` keys, pedal, stale curves & playback settings) and `motion_quality_audit.py` (offline quality audit on `motion.npz` / `diagnostics.npz`) |
 | `pianist/inputs/` | `build_piece.py` (turns a MIDI file into planner inputs), the keyboard layout and the finger reach tables |
-| `pianist/tests/` | 76 automated unit tests (biomechanics, 26-DOF analytic vs finite-difference gradients, `MusicalIntent` & hand shapes, MIDI/pedal/edge-case regressions, and clean V1/Blender imports) |
+| `pianist/tests/` | 78 automated unit tests (biomechanics, 26-DOF analytic vs finite-difference gradients, `MusicalIntent` & hand shapes, MIDI/pedal/edge-case regressions, and clean V1/Blender imports) |
 
 ## Requirements
 

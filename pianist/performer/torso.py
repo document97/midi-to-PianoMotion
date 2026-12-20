@@ -1164,9 +1164,10 @@ class Torso:
             spine_q[b['bone']] = mat3_q((b['pre_inverse'] @ np.linalg.inv(below) @ moved @ b['world']).astype(FLOAT))
             below = moved
         top = chain[-1]
-        steady = self._neck_steady_delta(top, shift, yaw, sway, per_pitch)
-        n = self.neck
-        spine_q[n['bone']] = mat3_q((n['pre_inverse'] @ np.linalg.inv(top) @ steady @ top @ n['world']).astype(FLOAT))
+        if self.has_neck:
+            steady = self._neck_steady_delta(top, shift, yaw, sway, per_pitch)
+            n = self.neck
+            spine_q[n['bone']] = mat3_q((n['pre_inverse'] @ np.linalg.inv(top) @ steady @ top @ n['world']).astype(FLOAT))
         pre, collar = self._shoulders(t, top)
         return spine_q, pre, collar, offset
 

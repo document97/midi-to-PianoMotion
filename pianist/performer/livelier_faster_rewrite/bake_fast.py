@@ -713,9 +713,21 @@ def _bake_hand_chunk(i0, i1, arm, hg, hf, inp, out):
         if do_checks:
             out.pen[i] = worst_pen
             out.lap_pen[i] = lap_worst if lap_worst > 0.0 else 0.0
-            lx = arm.side * palm_R[0, 0]
-            ly = arm.side * palm_R[1, 0]
-            lz = arm.side * palm_R[2, 0]
+            # Unit 2->5 lateral axis across the palm (index MCP -> pinky MCP):
+            # sign-consistent across both L/R hands and invariant to palm_scale or wrist bone roll.
+            vx_l = segs_s[4, 0, 0] - segs_s[1, 0, 0]
+            vy_l = segs_s[4, 0, 1] - segs_s[1, 0, 1]
+            vz_l = segs_s[4, 0, 2] - segs_s[1, 0, 2]
+            vn_l = math.sqrt(vx_l * vx_l + vy_l * vy_l + vz_l * vz_l)
+            if vn_l > 1e-9:
+                inv_vl = 1.0 / vn_l
+                lx = vx_l * inv_vl
+                ly = vy_l * inv_vl
+                lz = vz_l * inv_vl
+            else:
+                lx = arm.side
+                ly = 0.0
+                lz = 0.0
             for gi in range(3):
                 da_g = gi + 1
                 db_g = gi + 2

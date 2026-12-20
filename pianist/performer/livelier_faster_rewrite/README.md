@@ -76,14 +76,14 @@ blender -b your_scene.blend --python-exit-code 1 `
 
 - **单一真理源**：参数统一收敛在 `config.py`；30 Hz / 60 Hz / 线搜索共用 `biomechanics.py` 与 `kernels.py` 单源核。
 - **职责单一**：按清晰职责拆分小模块（`note_prep`/`schedule`/`expression`/`intro_outro`），所有改进均通过通用生物力学与优化机制实现，不做单曲特判。
-- **自动锁死的底层护栏（76 项单测）**：纯 CPU `float64`、零 OpenMP `prange`/`parallel=True`、`@njit` ≤24 参数、V1/Blender 无 `numba` 洁净导入、26-DOF 解析梯度（含大腕偏角与双手胶囊碰撞）vs 中心有限差分一致，以及空闲手/黑键净空/腰部躯干/眼头跟随/Y 轴/规划器/踏板与边界条件回归（配合 [`../../checks/motion_quality_audit.py`](../../checks/motion_quality_audit.py) 离线质检）。
+- **自动锁死的底层护栏（78 项单测）**：纯 CPU `float64`、零 OpenMP `prange`/`parallel=True`、`@njit` ≤24 参数、V1/Blender 无 `numba` 洁净导入、26-DOF 解析梯度（含大腕偏角与双手胶囊碰撞）vs 中心有限差分一致，以及空闲手/黑键净空/腰部躯干/眼头跟随/Y 轴/规划器/踏板与边界条件回归（配合 [`../../checks/motion_quality_audit.py`](../../checks/motion_quality_audit.py) 离线质检）。
 - **缓存与文档同步**：新增公共编译模块须纳入 `__init__.py` 缓存失效监控（改外部内联常量时手动清 `livelier_faster_rewrite/__pycache__/*.nb*`）；架构变更同步更新本文档与 `tests/`。
 
 ---
 
 ## 测试与表现快照
 
-单元测试位于 [`../../tests/`](../../tests/)（[`test_biomechanics.py`](../../tests/test_biomechanics.py)、[`test_kernels_and_pool.py`](../../tests/test_kernels_and_pool.py)、[`test_musical_intent.py`](../../tests/test_musical_intent.py)、[`test_parity_solvers.py`](../../tests/test_parity_solvers.py)、[`test_v1_and_imports.py`](../../tests/test_v1_and_imports.py)、[`test_audit_regressions.py`](../../tests/test_audit_regressions.py)，共 **76 项**）：
+单元测试位于 [`../../tests/`](../../tests/)（[`test_biomechanics.py`](../../tests/test_biomechanics.py)、[`test_kernels_and_pool.py`](../../tests/test_kernels_and_pool.py)、[`test_musical_intent.py`](../../tests/test_musical_intent.py)、[`test_parity_solvers.py`](../../tests/test_parity_solvers.py)、[`test_v1_and_imports.py`](../../tests/test_v1_and_imports.py)、[`test_audit_regressions.py`](../../tests/test_audit_regressions.py)，共 **78 项**）：
 
 ```powershell
 $env:PIANOMOTION_TEST_RIG = "<绝对路径>/rig.json"

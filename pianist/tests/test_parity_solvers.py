@@ -561,6 +561,75 @@ class TestOptionalRigParity(unittest.TestCase):
             rel = abs(g_all[t_idx, j] - fd) / max(1.0, abs(fd), abs(g_all[t_idx, j]))
             self.assertLess(rel, 2e-2, msg=f'Bimanual+Yaw DOF {j}: analytic={g_all[t_idx, j]} vs fd={fd}')
 
+    def test_bake_fast_finger_gap_positive_symmetric_both_hands(self):
+        """bake_frames_fast computes positive, unit-meter, L/R-symmetric finger_gap on neutral hands."""
+        from performer.contacts import HandCapsules
+        from performer.livelier_faster_rewrite import bake_fast
+        from performer.livelier_faster_rewrite.geometry import V2HandGeometry
+
+        geoms = {h: V2HandGeometry(self.rig, h) for h in 'LR'}
+        n_out = 2
+        times_out = np.array([0.0, 1.0 / 60.0], dtype=np.float64)
+        w6_out = {}
+        q_out = {}
+        lap_mask_out = {}
+        thumb_tw_w = {}
+        active_pitch_out = {}
+        pre_upper_out = {}
+        capsules = {}
+        for h in 'LR':
+            nw = np.asarray(self.rig.neutral_wrist[h], dtype=np.float64)
+            w6 = np.zeros((n_out, 6), dtype=np.float64)
+            w6[:, :3] = nw
+            w6[:, 4] = 20.5
+            w6_out[h] = w6
+            q_out[h] = np.zeros((n_out, 5, 4), dtype=np.float64)
+            lap_mask_out[h] = np.zeros(n_out, dtype=np.bool_)
+            thumb_tw_w[h] = np.zeros(n_out, dtype=np.float64)
+            active_pitch_out[h] = np.full((n_out, 5), -1, dtype=np.int32)
+            pre_upper_out[h] = np.broadcast_to(self.rig.arms[h].pre_upper_world, (n_out, 4, 4)).copy()
+            capsules[h] = HandCapsules(self.rig, h, self.rig.arms[h].arm_inverse @ self.solvers[h].palm(nw, 0.0, 0.0, 20.5))
+
+        frames = {
+            'slide': np.zeros((n_out, 3), dtype=np.float64),
+            'key_depth': np.zeros((n_out, 1), dtype=np.float64),
+            'hands_gap': np.zeros(n_out, dtype=np.float64),
+            'forearms_gap': np.zeros(n_out, dtype=np.float64),
+        }
+        for h in 'LR':
+            frames[f'{h}_wrist'] = np.zeros((n_out, 5), dtype=np.float64)
+            frames[f'{h}_pitch'] = np.zeros(n_out, dtype=np.float64)
+            frames[f'{h}_arm_q'] = np.zeros((n_out, 4, 4), dtype=np.float64)
+            frames[f'{h}_upper_twist_q'] = np.zeros((n_out, 4), dtype=np.float64)
+            frames[f'{h}_arm_world'] = np.zeros((n_out, 2, 3), dtype=np.float64)
+            frames[f'{h}_palm_deg'] = np.zeros(n_out, dtype=np.float64)
+            frames[f'{h}_arm_ok'] = np.ones(n_out, dtype=np.bool_)
+            frames[f'{h}_thumb_twist'] = np.zeros(n_out, dtype=np.float64)
+            frames[f'{h}_values'] = np.zeros((n_out, 5, 4), dtype=np.float64)
+            frames[f'{h}_root_q'] = np.zeros((n_out, 5, 4), dtype=np.float64)
+            frames[f'{h}_child_euler'] = np.zeros((n_out, 5, 2, 3), dtype=np.float64)
+            frames[f'{h}_penetration'] = np.zeros(n_out, dtype=np.float64)
+            frames[f'{h}_lap_penetration'] = np.zeros(n_out, dtype=np.float64)
+            frames[f'{h}_brush'] = np.zeros((n_out, 5), dtype=np.bool_)
+            frames[f'{h}_finger_gap'] = np.zeros((n_out, 3), dtype=np.float64)
+            frames[f'{h}_finger_overlap'] = np.zeros((n_out, 4), dtype=np.float64)
+            frames[f'{h}_pointing'] = np.zeros((n_out, 5), dtype=np.float64)
+            frames[f'{h}_raised'] = np.zeros((n_out, 5), dtype=np.float64)
+            frames[f'{h}_riding'] = np.zeros((n_out, 5), dtype=np.bool_)
+
+        bake_fast.bake_frames_fast(
+            self.rig, geoms, self.solvers, frames, times_out,
+            w6_out, q_out, lap_mask_out, thumb_tw_w, active_pitch_out,
+            np.zeros((n_out, 128), dtype=np.float64), {60: 0}, pre_upper_out,
+            None, {'L': None, 'R': None}, False, False, False, None, capsules,
+            {'L': {d: -1e9 for d in range(1, 6)}, 'R': {d: -1e9 for d in range(1, 6)}}, 0.25, 0.91,
+        )
+        for h in 'LR':
+            gaps_mm = frames[f'{h}_finger_gap'][0] * 1000.0
+            self.assertTrue(np.all(gaps_mm > 8.0), msg=f'{h}_finger_gap too small / negative: {gaps_mm}')
+            self.assertTrue(np.all(gaps_mm < 28.0), msg=f'{h}_finger_gap inflated: {gaps_mm}')
+        np.testing.assert_allclose(frames['L_finger_gap'][0], frames['R_finger_gap'][0], atol=0.004)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -11,7 +11,7 @@
 
 我做的是纯 Python + Numba 源码算法（零神经网络、零训练数据）。全部在 CPU 上运行，核心时空求解器采用 `float64` 并以 `numba`（`@njit(nogil=True)` + 零 OpenMP 双层线程池）编译为机器码。8 核 16 线程下，一首 244 秒 / 约 3,000 音的高密度曲子约 **1.5–2.5 分钟**即可完成全曲规划与 60 Hz 求解（较第 2 代大幅提速）。
 
-> **分支说明：** 当前最新版本位于 **`livelier-faster-rewrite`** 分支（第 3 代耦合 26-DOF 时空引擎 `livelier_faster_rewrite`：腕-指联合优化、多态手型与 `MusicalIntent` 乐句表达、三轴阻尼松软手腕、黑键净空与拇食指防拥挤、腰部优先躯干与防摇头眼-头-手提前跟随、`L_over_R` 交叉手支持、切片缓存与 76 项单测；技术细节见 [`pianist/performer/livelier_faster_rewrite/README.md`](pianist/performer/livelier_faster_rewrite/README.md)）。历史版本完整保留在 `fp32-numba`（第 2 代）与 `fp64`（第 1 代）分支。
+> **分支说明：** 当前最新版本位于 **`livelier-faster-rewrite`** 分支（第 3 代耦合 26-DOF 时空引擎 `livelier_faster_rewrite`：腕-指联合优化、多态手型与 `MusicalIntent` 乐句表达、三轴阻尼松软手腕、黑键净空与拇食指防拥挤、腰部优先躯干与防摇头眼-头-手提前跟随、`L_over_R` 交叉手支持、切片缓存与 78 项单测；技术细节见 [`pianist/performer/livelier_faster_rewrite/README.md`](pianist/performer/livelier_faster_rewrite/README.md)）。历史版本完整保留在 `fp32-numba`（第 2 代）与 `fp64`（第 1 代）分支。
 >
 > **演示视频（第 2 代算法 / `fp32-numba` 分支）：** https://www.bilibili.com/video/BV1pr1jzEEHk/
 >
@@ -46,7 +46,7 @@
 | `pianist/lib/` | Blender 端的手臂、拇指和身体驱动，琴键几何，曲线写入 |
 | `pianist/checks/` | `blend_audit.py`（在 Blender 内核对 `.blend` 琴键/踏板/残留动画与播放设置）与 `motion_quality_audit.py`（离线质检 `motion.npz`/`diagnostics.npz` 物理与触键指标） |
 | `pianist/inputs/` | `build_piece.py`（从 MIDI 生成规划输入）、键盘布局和手指可达范围表 |
-| `pianist/tests/` | 76 项自动化单测（生物力学约束、26-DOF 解析梯度 vs 有限差分、多态手型与 `MusicalIntent`、MIDI/踏板/边界条件及 V1/Blender 无 Numba 导入保护） |
+| `pianist/tests/` | 78 项自动化单测（生物力学约束、26-DOF 解析梯度 vs 有限差分、多态手型与 `MusicalIntent`、MIDI/踏板/边界条件及 V1/Blender 无 Numba 导入保护） |
 
 ## 依赖
 
