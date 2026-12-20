@@ -452,6 +452,115 @@ class TestOptionalRigParity(unittest.TestCase):
             rel = abs(g_tmp_2d[t_idx, j] - fd) / max(1.0, abs(fd), abs(g_tmp_2d[t_idx, j]))
             self.assertLess(rel, 1e-4, msg=f'Temporal DOF {j}: analytic={g_tmp_2d[t_idx, j]} vs fd={fd}')
 
+    def test_coupled26_26dof_gradient_with_bimanual_and_large_yaw(self):
+        """26-DOF analytical gradient matches FD when wrist deviation guard (r_dev) and bimanual capsules are active."""
+        from performer.checks import Heightfield
+        from performer.livelier_faster_rewrite import config as cfg
+        from performer.livelier_faster_rewrite import coupled26, coupled26_eval
+        from performer.livelier_faster_rewrite.geometry import V2HandGeometry
+        from performer.livelier_faster_rewrite.note_prep import build_key_depths_128
+        from performer.livelier_faster_rewrite.packs import (
+            Coupled26RigPack, Coupled26Weights, Coupled26WindowPack,
+            pack_hand_geom, pack_heightfield,
+        )
+        from performer.livelier_faster_rewrite.schedule import _build_hand_schedule
+
+        geom = V2HandGeometry(self.rig, 'R')
+        pk = geom.packed
+        times = np.arange(0.0, 0.2, 1.0 / 60.0, dtype=np.float64)
+        T = len(times)
+        cleaned_r = [
+            dict(pitch=64, touch=0.02, start=0.04, release=0.18, finger=2, velocity=78, score_end=0.18),
+        ]
+        kd60 = build_key_depths_128(times, {'R': cleaned_r, 'L': []})
+        sched = _build_hand_schedule(geom, cleaned_r, times, None, None)
+        hg = pack_hand_geom(geom)
+        hf_obj = Heightfield(self.rig.data['key_meshes']) if self.rig.data.get('key_meshes') else None
+        hf = pack_heightfield(geom, hf_obj)
+        nw = geom.neutral_wrist
+
+        rng = np.random.default_rng(99)
+        X = np.zeros((T, 26), dtype=np.float64)
+        X[:, 0] = nw[0] + 0.02
+        X[:, 1] = nw[1] + 0.01
+        X[:, 2] = nw[2] + 0.025
+        # Large wrist yaw (+38 deg) activates r_dev -> tests analytic d(fyaw)/d(wx, wy) chain rule!
+        X[:, 3] = 38.0
+        X[:, 4:6] = rng.uniform(-4.0, 4.0, size=(T, 2))
+        for di in range(5):
+            X[:, 6 + di * 4 + 0] = rng.uniform(-4.0, 4.0, T)
+            X[:, 6 + di * 4 + 1] = rng.uniform(-8.0, 4.0, T)
+            X[:, 6 + di * 4 + 2] = rng.uniform(24.0, 40.0, T)
+            X[:, 6 + di * 4 + 3] = rng.uniform(14.0, 26.0, T)
+
+        # Place opponent hand joints close enough to trigger bimanual 3D capsule repulsion
+        other_w = np.zeros((T, 6), dtype=np.float64)
+        other_w[:, 0] = X[:, 0] - 0.035
+        other_w[:, 1] = X[:, 1]
+        other_w[:, 2] = X[:, 2]
+        other_joints = np.zeros((T, 5, 4, 3), dtype=np.float64)
+        for di in range(5):
+            for ji in range(4):
+                other_joints[:, di, ji, 0] = X[:, 0] - 0.015 + 0.008 * di
+                other_joints[:, di, ji, 1] = X[:, 1] + 0.04 + 0.018 * ji
+                other_joints[:, di, ji, 2] = X[:, 2] - 0.010
+
+        cap_rad, cap_tip_len = coupled26.extract_capsule_params(self.rig, self.solvers['R'], 'R')
+        w_lb6 = np.array([float(nw[0]) - 0.65, float(nw[1]) - 0.25, float(geom.white_top_z) - 0.12, -55.0, -45.0, -45.0])
+        w_ub6 = np.array([float(nw[0]) + 0.65, float(nw[1]) + 0.25, float(geom.white_top_z) + 0.35, 55.0, 45.0, 45.0])
+        rig_pack = Coupled26RigPack(
+            w_lb6=w_lb6, w_ub6=w_ub6, q_lb=pk['lb'], q_ub=pk['ub'],
+            y_lo_play=float(nw[1]) - 0.018, z_lo_play=float(geom.white_top_z) + 0.022,
+            r_lo_play=-cfg.PLAY_ROLL_INWARD_DEG, r_hi_play=cfg.PLAY_ROLL_OUTWARD_DEG,
+            nw_y=float(nw[1]), white_top=float(geom.white_top_z), side=geom.side,
+            has_sh=True, has_el=True, r_soft_lim=0.92 * float(self.rig.arms['R'].l1 + self.rig.arms['R'].l2),
+            other_rad=cap_rad, has_other=True, cap_rad=cap_rad, cap_tip_len=cap_tip_len,
+            web_rest=pk['web_rest'], web_slope=pk['web_slope'], web_wsign=pk['web_wsign'],
+        )
+        wts_pack = Coupled26Weights(
+            dt=1.0 / 60.0, w_scales=np.array(cfg.W_SCALES, dtype=np.float64),
+            rho_hit=cfg.RHO_HIT, w_pen_act=cfg.W_PEN_ACT, w_pen_idl=cfg.W_PEN_IDL,
+            w_hov_xy=cfg.W_HOV_XY, w_hov_z=cfg.W_HOV_Z, w_stick=cfg.W_STICK_FRICTION,
+            w_cap_intra=cfg.W_CAP_INTRA, cap_margin=cfg.CAP_INTRA_MARGIN_M,
+            k_bi=cfg.K_BIMANUAL, bi_margin=cfg.BIMANUAL_MARGIN_M,
+            w_wd1=np.array(cfg.W_WD1, dtype=np.float64), w_vknee=np.array(cfg.W_VKNEE, dtype=np.float64),
+            w_wd2=np.array(cfg.W_WD2, dtype=np.float64), w_wd3=np.array(cfg.W_WD3, dtype=np.float64),
+            q_wd1=np.array(cfg.Q_WD1, dtype=np.float64), q_wd2=np.array(cfg.Q_WD2, dtype=np.float64),
+            q_wd3=np.array(cfg.Q_WD3, dtype=np.float64),
+        )
+        act_p = sched['act_pitches']
+        win_pack = Coupled26WindowPack(
+            active_mask=np.ones(T, dtype=np.int8), act_env=np.ones(T, dtype=np.float64),
+            act_p=act_p, act_dep=sched['act_depths'],
+            act_blend=(act_p >= 21).astype(np.float64), hov_p=sched['hover_pitches'],
+            hov_w=sched['hover_weights'], hov_h=sched['hover_heights'],
+            rel_p=sched['rel_pitches'], rel_blend=sched['rel_blend'], kd128=kd60,
+            stick_xy=np.zeros((T, 5, 2)), stick_wx=np.zeros((T, 5)), stick_wy=np.zeros((T, 5)),
+            w_pref=sched['w_pref'], q_pref=sched['q_pref'], w_flat=sched['w_flat'],
+            still_h=sched['still_hand'], still_d=sched['still_digits'], lap_arc_w=sched['lap_arc_w'],
+            dist_act=np.zeros(T), x_anc=X.copy(), w_anc_w=np.full(T, 0.5), w_anc_q=np.full(T, 0.5),
+            sh_arr=np.broadcast_to(self.rig.arms['R'].pre_upper_world[:3, 3], (T, 3)).copy(),
+            el_arr=np.broadcast_to(self.rig.arms['R'].pre_upper_world[:3, 3] + np.array([0.05, -0.1, -0.25]), (T, 3)).copy(),
+            other_w=other_w, other_joints=other_joints,
+            lam_hit=np.zeros((T, 5, 3)),
+            w_pref_boost=np.ones((T, 6)),
+            w_damp_scale=np.ones(T),
+        )
+
+        _, g_all, _ = coupled26_eval.assemble_coupled26_frames(X, win_pack, rig_pack, wts_pack, hg, hf)
+        t_idx = T // 2
+        for j in range(26):
+            h = 1e-6 if j < 3 else 1e-4
+            Xp = X.copy(); Xp[t_idx, j] += h
+            Xm = X.copy(); Xm[t_idx, j] -= h
+            cp = np.zeros(T); cm = np.zeros(T); _ce = np.zeros(T)
+            _gp = np.zeros((T, 5, 3)); _pn = np.zeros((T, 5))
+            coupled26_eval._eval_coupled26_frame_cost_chunk(t_idx, t_idx + 1, Xp, win_pack, rig_pack, wts_pack, hg, hf, cp, _ce, _gp, _pn)
+            coupled26_eval._eval_coupled26_frame_cost_chunk(t_idx, t_idx + 1, Xm, win_pack, rig_pack, wts_pack, hg, hf, cm, _ce, _gp, _pn)
+            fd = (cp[t_idx] - cm[t_idx]) / (2.0 * h)
+            rel = abs(g_all[t_idx, j] - fd) / max(1.0, abs(fd), abs(g_all[t_idx, j]))
+            self.assertLess(rel, 2e-2, msg=f'Bimanual+Yaw DOF {j}: analytic={g_all[t_idx, j]} vs fd={fd}')
+
 
 if __name__ == '__main__':
     unittest.main()

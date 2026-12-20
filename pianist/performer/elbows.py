@@ -230,7 +230,7 @@ class Trunk:
         skin's bones leave too sparse for a hull is no hole: the surface runs on between its neighbours)."""
         R, o = self._unit_rot(matrix[:3, :3]), matrix[:3, 3]
         p = (np.asarray(points, float).reshape(-1, 3) - o) @ R
-        k = np.floor((p[:, AXIS] - self.lo) / SLICE).astype(int)
+        k = np.floor((p[:, AXIS] - self.lo) / self.step).astype(int)
         out = np.full(len(p), -1.)
         ok = (k >= self.keys[0]) & (k <= self.keys[-1])
         kk = k[ok]

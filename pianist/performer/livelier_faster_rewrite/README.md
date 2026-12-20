@@ -39,7 +39,7 @@ flowchart TD
 | **解剖耦合与拇食指净空** | 双态 PIP–DIP 协同（`0.68`，悬空锁紧、触键柔顺）；MCP 侧副韧带屈曲-展收耦合（弯曲 >26° 最多收窄 28%）；基于 `rig.web` 的指蹼限位与扇面均衡，强化 `1–2` 拇食指防拥挤（`LATERAL_BOUNDS[1]` 尺侧收紧至 `10°`、`WEB_MIN_SPREAD_DEG[0]=26.5°`、`WEB_PINCH_K=24.0`）；双层 MCP+PIP 腱间联合（JT） |
 | **腕臂走廊与三轴阻尼松腕** | 自然略低手腕高度（`PLAY_PAD_CLEARANCE_M=14.0 mm`、`PLAY_PITCH_NOMINAL_DEG=17.5°`，手背相对小臂保持微仰角）；不对称三轴二阶弹簧阻尼（`ω_n=13.5, ζ=0.54`，沉腕缓冲充分、抬手与句末挑腕克制、非回腿目标俯仰下限 `+2.5°`）+ 轻柔连奏微脉冲 + Z 轴 60 Hz 抑振（`W_WD2[2]=5.8, W_WD3[2]=0.088`）；非对称尺/桡偏护墙（`-21°..+28°`）；拇指 CMC 耦合旋前（`±7.5°`）；C2 软臂长护墙（`0.980 * (l1 + l2)`） |
 | **接触、Y 轴平稳与静摩擦** | Boltzmann 平滑支撑指腹（`tau = 1.2–1.5 mm`）；`eval_idle_hover_contact` 对进入黑键区空闲指自动抬升 `12 mm` 黑键净空；统一白键宏 Y 基线 + `±0.55 s` 乐句 Y 包络 + 白键宽舒适悬停 Y 带 + 动态窄颈区；库仑静摩擦触键锁 X、随深度渐进锁 Y |
-| **3D 碰撞、躯干眼神与起/收手** | 1 mm 高度场水平排斥 + 耦合 Hessian 内同手（`1.2 mm`）/双手（`13 mm` 皮肤净空）胶囊避让 + `L_over_R` 抬升弧（`+36 mm`）；腰部优先躯干倾侧（`torso.py`/`torso_fast.py`）与防摇头眼-头-手提前跟随（`eyes.py`）；长休止（≥1.2 s）停外侧并抬高 `30 mm` 微曲收拢，短休止（0.40–1.2 s）真实侵入时门控侧移，早段 `OPENING_NO_LAP_SECONDS = 10.0` 内不落腿；起/收手为 `3.3–3.5 s` 单峰弧线 + PCHIP 弧长重定时 + 全指 3D 净空迭代 + `gravity_fingers` C1 键床前立面窗 ODE |
+| **3D 碰撞、躯干眼神与起/收手** | 1 mm 高度场水平排斥 + 耦合 Hessian 内同手（`1.2 mm`）/双手（`13 mm` 皮肤净空）胶囊避让 + `L_over_R` 平滑抬升弧；腰部优先躯干倾侧（`torso.py`/`torso_fast.py`）与防摇头眼-头-手提前跟随（`eyes.py`）；长休止（≥1.2 s）停外侧并抬高 `30 mm` 微曲收拢，短休止（0.40–1.2 s）真实侵入时门控侧移，早段 `OPENING_NO_LAP_SECONDS = 10.0` 内不落腿；起/收手为 `3.3–3.5 s` 单峰弧线 + PCHIP 弧长重定时 + 全指 3D 净空迭代 + `gravity_fingers` C1 键床前立面窗 ODE |
 
 ---
 
@@ -76,14 +76,14 @@ blender -b your_scene.blend --python-exit-code 1 `
 
 - **单一真理源**：参数统一收敛在 `config.py`；30 Hz / 60 Hz / 线搜索共用 `biomechanics.py` 与 `kernels.py` 单源核。
 - **职责单一**：按清晰职责拆分小模块（`note_prep`/`schedule`/`expression`/`intro_outro`），所有改进均通过通用生物力学与优化机制实现，不做单曲特判。
-- **自动锁死的底层护栏（75 项单测）**：纯 CPU `float64`、零 OpenMP `prange`/`parallel=True`、`@njit` ≤24 参数、V1/Blender 无 `numba` 洁净导入、26-DOF 解析梯度 vs 中心有限差分一致，以及空闲手/黑键净空/腰部躯干/眼头跟随/Y 轴/规划器/踏板与边界条件回归（配合 [`../../checks/motion_quality_audit.py`](../../checks/motion_quality_audit.py) 离线质检）。
+- **自动锁死的底层护栏（76 项单测）**：纯 CPU `float64`、零 OpenMP `prange`/`parallel=True`、`@njit` ≤24 参数、V1/Blender 无 `numba` 洁净导入、26-DOF 解析梯度（含大腕偏角与双手胶囊碰撞）vs 中心有限差分一致，以及空闲手/黑键净空/腰部躯干/眼头跟随/Y 轴/规划器/踏板与边界条件回归（配合 [`../../checks/motion_quality_audit.py`](../../checks/motion_quality_audit.py) 离线质检）。
 - **缓存与文档同步**：新增公共编译模块须纳入 `__init__.py` 缓存失效监控（改外部内联常量时手动清 `livelier_faster_rewrite/__pycache__/*.nb*`）；架构变更同步更新本文档与 `tests/`。
 
 ---
 
 ## 测试与表现快照
 
-单元测试位于 [`../../tests/`](../../tests/)（[`test_biomechanics.py`](../../tests/test_biomechanics.py)、[`test_kernels_and_pool.py`](../../tests/test_kernels_and_pool.py)、[`test_musical_intent.py`](../../tests/test_musical_intent.py)、[`test_parity_solvers.py`](../../tests/test_parity_solvers.py)、[`test_v1_and_imports.py`](../../tests/test_v1_and_imports.py)、[`test_audit_regressions.py`](../../tests/test_audit_regressions.py)，共 **75 项**）：
+单元测试位于 [`../../tests/`](../../tests/)（[`test_biomechanics.py`](../../tests/test_biomechanics.py)、[`test_kernels_and_pool.py`](../../tests/test_kernels_and_pool.py)、[`test_musical_intent.py`](../../tests/test_musical_intent.py)、[`test_parity_solvers.py`](../../tests/test_parity_solvers.py)、[`test_v1_and_imports.py`](../../tests/test_v1_and_imports.py)、[`test_audit_regressions.py`](../../tests/test_audit_regressions.py)，共 **76 项**）：
 
 ```powershell
 $env:PIANOMOTION_TEST_RIG = "<绝对路径>/rig.json"

@@ -10,8 +10,12 @@ import math
 import bpy
 import numpy as np
 from mathutils import Matrix, Quaternion, Vector
-from key_geometry import contact_bounds, deepest_witness
-from thumb_articulation import child_euler
+try:
+    from .key_geometry import contact_bounds, deepest_witness
+    from .thumb_articulation import child_euler
+except ImportError:
+    from key_geometry import contact_bounds, deepest_witness
+    from thumb_articulation import child_euler
 
 _REST_SKIN_CACHE={}
 

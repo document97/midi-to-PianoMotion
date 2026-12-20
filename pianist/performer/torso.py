@@ -1331,14 +1331,26 @@ class Torso:
             out_L = np.empty((n, 4, 4) if need_pre else (n, 3), dtype=np.float64)
             out_R = np.empty((n, 4, 4) if need_pre else (n, 3), dtype=np.float64)
             out_T = np.empty((n, 4, 4), dtype=np.float64) if need_trunk else None
-            for i, t in enumerate(ts):
-                cv = None if cap is None else (float(cap) if np.ndim(cap) == 0 else float(cap[i]))
-                mL = self.shoulder_world('L', float(t), cap=cv)
-                mR = self.shoulder_world('R', float(t), cap=cv)
-                out_L[i] = mL if need_pre else mL[:3, 3]
-                out_R[i] = mR if need_pre else mR[:3, 3]
-                if need_trunk:
-                    out_T[i] = self.trunk_world(float(t), cap=cv)
+            saved_y = (self._yield_t, self._yield_v) if yield_override is not None else None
+            saved_sy = (self._slide_yield_t, self._slide_yield_v) if slide_yield_override is not None else None
+            try:
+                if yield_override is not None:
+                    self._yield_t, self._yield_v = yield_override
+                if slide_yield_override is not None:
+                    self._slide_yield_t, self._slide_yield_v = slide_yield_override
+                for i, t in enumerate(ts):
+                    cv = None if cap is None else (float(cap) if np.ndim(cap) == 0 else float(cap[i]))
+                    mL = self.shoulder_world('L', float(t), cap=cv)
+                    mR = self.shoulder_world('R', float(t), cap=cv)
+                    out_L[i] = mL if need_pre else mL[:3, 3]
+                    out_R[i] = mR if need_pre else mR[:3, 3]
+                    if need_trunk:
+                        out_T[i] = self.trunk_world(float(t), cap=cv)
+            finally:
+                if saved_y is not None:
+                    self._yield_t, self._yield_v = saved_y
+                if saved_sy is not None:
+                    self._slide_yield_t, self._slide_yield_v = saved_sy
             return out_L, out_R, out_T
 
         curves, rig_pack = self._pack_for_nb()

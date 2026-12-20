@@ -6,12 +6,12 @@
 
 算法可实现输入 MIDI 文件，让人物在 Blender 里把它在钢琴上弹出来：
 
-1. **规划**：决定每个音由哪只手、哪根手指弹，每根手指什么时候抬起，以及哪些音因为手够不着只能省略。支持单轨与分轨 MIDI：默认采用 `soft` 分轨模式（优先沿用谱面左右手轨道，必要时允许跨手/重分轨），也支持 `auto` 自动分轨与 `score` 锁定原轨；同时按角色实测的 14-DOF 双指可达/应变表、指蹼张角与和弦手型别扭度做两轮重规划。
+1. **规划**：决定每个音由哪只手、哪根手指弹，每根手指什么时候抬起，以及哪些音因为手够不着只能省略。支持单轨与分轨 MIDI：默认采用 `soft` 分轨模式（优先沿用谱面左右手轨道，必要时允许跨手/重分轨），也支持 `auto` 自动分轨与 `score` 锁定原轨；默认 V2 引擎按角色实测的 14-DOF 双指可达/应变表与 6-DOF 包络完成单轮规划（V1 引擎保留多轮和弦手型重规划）。
 2. **动作**：默认由第 3 代 **`livelier_faster_rewrite` 耦合 26-DOF 时空求解引擎**（单手 6 腕 + 20 指在 60 Hz 带状 Cholesky LM 系统中联合优化）生成手臂、手腕、手指、腰部优先躯干、眼-头-手提前跟随、右脚延音踏板和每个琴键的动画，写进带试听音频的 `.blend`。
 
 我做的是纯 Python + Numba 源码算法（零神经网络、零训练数据）。全部在 CPU 上运行，核心时空求解器采用 `float64` 并以 `numba`（`@njit(nogil=True)` + 零 OpenMP 双层线程池）编译为机器码。8 核 16 线程下，一首 244 秒 / 约 3,000 音的高密度曲子约 **1.5–2.5 分钟**即可完成全曲规划与 60 Hz 求解（较第 2 代大幅提速）。
 
-> **分支说明：** 当前最新版本位于 **`livelier-faster-rewrite`** 分支（第 3 代耦合 26-DOF 时空引擎 `livelier_faster_rewrite`：腕-指联合优化、多态手型与 `MusicalIntent` 乐句表达、三轴阻尼松软手腕、黑键净空与拇食指防拥挤、腰部优先躯干与防摇头眼-头-手提前跟随、`L_over_R` 交叉手支持、切片缓存与 63 项单测；技术细节见 [`pianist/performer/livelier_faster_rewrite/README.md`](pianist/performer/livelier_faster_rewrite/README.md)）。历史版本完整保留在 `fp32-numba`（第 2 代）与 `fp64`（第 1 代）分支。
+> **分支说明：** 当前最新版本位于 **`livelier-faster-rewrite`** 分支（第 3 代耦合 26-DOF 时空引擎 `livelier_faster_rewrite`：腕-指联合优化、多态手型与 `MusicalIntent` 乐句表达、三轴阻尼松软手腕、黑键净空与拇食指防拥挤、腰部优先躯干与防摇头眼-头-手提前跟随、`L_over_R` 交叉手支持、切片缓存与 76 项单测；技术细节见 [`pianist/performer/livelier_faster_rewrite/README.md`](pianist/performer/livelier_faster_rewrite/README.md)）。历史版本完整保留在 `fp32-numba`（第 2 代）与 `fp64`（第 1 代）分支。
 >
 > **演示视频（第 2 代算法 / `fp32-numba` 分支）：** https://www.bilibili.com/video/BV1pr1jzEEHk/
 >
@@ -29,7 +29,7 @@
 
 - **够不着的音会省略，不强求。** 一只手能同时按住哪些键、相邻手指指蹼能张开多大，都是在角色自己的手上量出来的；键盘最两端的键，上身倾斜、在琴凳上挪动之后仍够不到的，也会省略。省略时优先保住最高和最低的声部，以及更响、更长的音。编曲跨度合理时可达全曲极低漏音或 0 漏音；小手面对极密/超宽和弦编曲会按规则省略（例如 3,135 音高密度测试曲在小手模型上约省略 4.7%）。
 - **自然的演奏姿态与全链路物理防穿模。** 60 Hz 26-DOF 耦合求解器同步优化手腕与五指：手腕保持自然略低高度与手背微仰角，搭配不对称三轴二阶阻尼（落键沉腕缓冲充分、抬手与句末挑腕克制不反折）及轻柔连奏微脉冲；内置 8 套演奏/悬空多态手型与长短休止分级；集成 1 mm 琴键高度场、空闲指黑键 `12 mm` 净空、`1–2` 拇食指防拥挤、库仑静摩擦与 3D 同手/双手胶囊避让；上身采用腰部优先的克制倾侧与琴凳平移（`torso.py`），肘部由躯干三维切片凸包防穿模（`elbows.py`）；曲首曲尾具备 `3.3–3.5 s` 单峰弧线与重力手指起/收手，自动贴合角色大腿曲面（`lap_contact.py`、`gravity_fingers.py`）；视线按**眼 → 头 → 手**提前跟随并抑制快速音型摇头，模型含眨眼形态键时支持常规与乐句慢眨眼（`eyes.py`）。
-- **支持左手上跨右手（`L_over_R`）交叉手。** 默认开启（可用 `--no-crossing` 关闭），包含规划期交叉分配、`+36 mm` C2 平滑抬升弧、3D 双手胶囊避让与胸廓顺时针微转；暂未单独支持反向的右手跨左手（`R_over_L`）。
+- **支持左手上跨右手（`L_over_R`）交叉手。** 默认开启（可用 `--no-crossing` 关闭），包含规划期交叉分配、平滑抬升弧、3D 双手胶囊避让与胸廓顺时针微转；暂未单独支持反向的右手跨左手（`R_over_L`）。
 - **聚焦演奏肢体与乐句表达，不含面部表情与布料渲染。** 引擎会根据 MIDI 力度、密度、和弦占比与乐句自动分析 `MusicalIntent`，驱动手型变化、高潮幅度、呼吸起伏与慢眨眼，但不包含面部情绪表情系统；臂/肘/躯干、手指/琴键/邻指与休息手/大腿均做了物理碰撞防穿模，服饰、长发等次级物理与最终视频渲染需自行在 Blender 中配置。
 - **支持多角色适配。** 参数通过环境变量完整开放骨架、手部标定、可达范围表、整体/手部缩放、座位坐标与场景对象名等覆盖项（无需改动源码，见下方说明）；主要在 Windows 上验证过。
 
@@ -44,9 +44,9 @@
 | `pianist/midi_input/` | MIDI 时钟、延音踏板（CC64；没有踏板的 MIDI 会按低音的变化补上，保留原谱踏板变化）、持音要求 |
 | `pianist/performer/` | 核心动作管线：`pipeline.py` 为求解入口，`blender_main.py` 写入 Blender；默认调用 **`livelier_faster_rewrite/`**（第 3 代 26-DOF 耦合时空引擎，含 `coupled26` / `schedule` / `expression` / `biomechanics` / `intro_outro` 等），并保留 V1 引擎（`pose.py` / `motion.py` / `fast_settle.py`）；共享模块含 `nb_pool.py`（零 OpenMP 双层线程池）、`torso.py` / `torso_fast.py`（腰部优先躯干与肩部前送）、`elbows.py` / `elbows_fast.py`（躯干三维凸包避让与肘部平滑）、`lap_contact.py` / `gravity_fingers.py`（贴腿拟合与重力起收手）、`eyes.py`（眼-头-手提前跟随与眨眼）、`staging.py`（琴凳落脚与踏板驱动） |
 | `pianist/lib/` | Blender 端的手臂、拇指和身体驱动，琴键几何，曲线写入 |
-| `pianist/checks/` | `blend_audit.py`：核对写出的 `.blend`，每个琴键、踏板的动画是否和求解结果一致，有没有残留的旧动画，播放设置是否正确（在 Blender 里运行） |
+| `pianist/checks/` | `blend_audit.py`（在 Blender 内核对 `.blend` 琴键/踏板/残留动画与播放设置）与 `motion_quality_audit.py`（离线质检 `motion.npz`/`diagnostics.npz` 物理与触键指标） |
 | `pianist/inputs/` | `build_piece.py`（从 MIDI 生成规划输入）、键盘布局和手指可达范围表 |
-| `pianist/tests/` | 63 项自动化单测（生物力学约束、解析梯度 vs 有限差分、多态手型与 `MusicalIntent`、V1/Blender 无 Numba 导入及回归保护） |
+| `pianist/tests/` | 76 项自动化单测（生物力学约束、26-DOF 解析梯度 vs 有限差分、多态手型与 `MusicalIntent`、MIDI/踏板/边界条件及 V1/Blender 无 Numba 导入保护） |
 
 ## 依赖
 
@@ -73,8 +73,8 @@
 cd pianist
 # 1. 导出骨架、皮肤点、键盘，并自动生成带指纹的躯干碰撞轮廓 (<rig>.trunk.json)、腿面静置手位与眼部信息
 blender -b your_scene.blend --python performer/rig_export.py -- --output performer/rig_cache/rig.json
-# 2. 从这个骨架采样规划器用的手指活动包络表（可用 PIANOMOTION_ENVELOPES_OUT 指定自定义输出路径）
-python -m performer.hand_ranges
+# 2. （可选，默认首次求解会自动按 rig_sha256 采样缓存）手动预采样手指活动包络表
+# python -m performer.hand_ranges
 # 3. 从 MIDI 生成一首曲子的规划输入（多轨乐谱可用 --right/--left 指定左右手轨号）
 python inputs/build_piece.py path/to/your_piece.mid your_piece
 # 4. 规划 + 动作求解 + 写入 Blender
@@ -110,7 +110,7 @@ blender -b ../output/your_piece/performer.blend --python checks/blend_audit.py -
 | `--right T --left T` | `inputs/build_piece.py` | 指定 MIDI 中右手 / 左手轨道编号（不传时仅识别名为 `Right hand`/`Left hand` 的轨，其余交由算法分轨） |
 | `--trunk-only` | `performer/rig_export.py` | 仅重导躯干防穿模轮廓 `<rig>.trunk.json`（改完服饰/躯干网格时用） |
 | `--beam N` | `performer/pipeline.py` | 束搜索宽度，默认 `48` |
-| `inputs/<曲名>/motion.json` | 曲目配置 | 这首曲子的抬手高度倍数，如 `{"lift": 0.8}` |
+| `inputs/<曲名>/motion.json` | 曲目配置（仅 `--hand-engine v1`） | 旧版 V1 引擎的抬手高度倍数，如 `{"lift": 0.8}` |
 
 ### 环境变量（多角色适配与路径覆盖）
 
@@ -132,7 +132,7 @@ blender -b ../output/your_piece/performer.blend --python checks/blend_audit.py -
 
 进程数默认取 CPU 大核的全部线程：Intel 大小核（P 核 / E 核）和 Arm big.LITTLE 只用性能核，所有核都相同时就用全部线程。进程会绑定到这些核上（Windows、Linux 读系统的核类型信息；macOS 只取性能核数量，不绑定）。
 
-第一次运行时会为这个骨架计算手指配对表（哪两根手指能同时按住哪两个键，`performer/reach_table.py`），16 进程约 20–30 秒，缓存在 rig 旁或 `performer/rig_cache/`，骨架或求解代码指纹变化时自动重算。
+第一次运行时会为这个骨架计算双指可达/应变表（默认 V2 走进程内多线程 `livelier_faster_rewrite/reach_v2.py`，V1 走 `performer/reach_table.py`），约 20–30 秒，按 `rig_sha256` 与源码指纹缓存在 rig 旁或 `performer/rig_cache/`，骨架或求解代码变化时自动重算。
 
 ## 开发时遇到的问题
 

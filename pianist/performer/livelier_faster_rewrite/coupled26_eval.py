@@ -814,18 +814,21 @@ def _assemble_coupled26_chunk(i0, i1, X, win, rig, wts, hg, hf, H_all, g_all, ce
                                 J_bi[0] = (bi_gate * dh_dk + d_bi_gate_dx0 * h_bi) * wts.k_bi
                             else:
                                 J_bi[k] = (bi_gate * dh_dk) * wts.k_bi
-                        # Wrist rotation DOFs 3..5 via exact relative rotation dR = R_rot_pert @ R0^T
+                        # Wrist rotation DOFs 3..5 via exact relative transform dR = R_rot_pert @ R0^{-1}
+                        isx2 = 1.0 / (hg.palm_scale[0] * hg.palm_scale[0])
+                        isy2 = 1.0 / (hg.palm_scale[1] * hg.palm_scale[1])
+                        isz2 = 1.0 / (hg.palm_scale[2] * hg.palm_scale[2])
                         for k in range(3):
                             Rp = R_rot_pert[k]
-                            d00 = Rp[0, 0] * R0[0, 0] + Rp[0, 1] * R0[0, 1] + Rp[0, 2] * R0[0, 2]
-                            d01 = Rp[0, 0] * R0[1, 0] + Rp[0, 1] * R0[1, 1] + Rp[0, 2] * R0[1, 2]
-                            d02 = Rp[0, 0] * R0[2, 0] + Rp[0, 1] * R0[2, 1] + Rp[0, 2] * R0[2, 2]
-                            d10 = Rp[1, 0] * R0[0, 0] + Rp[1, 1] * R0[0, 1] + Rp[1, 2] * R0[0, 2]
-                            d11 = Rp[1, 0] * R0[1, 0] + Rp[1, 1] * R0[1, 1] + Rp[1, 2] * R0[1, 2]
-                            d12 = Rp[1, 0] * R0[2, 0] + Rp[1, 1] * R0[2, 1] + Rp[1, 2] * R0[2, 2]
-                            d20 = Rp[2, 0] * R0[0, 0] + Rp[2, 1] * R0[0, 1] + Rp[2, 2] * R0[0, 2]
-                            d21 = Rp[2, 0] * R0[1, 0] + Rp[2, 1] * R0[1, 1] + Rp[2, 2] * R0[1, 2]
-                            d22 = Rp[2, 0] * R0[2, 0] + Rp[2, 1] * R0[2, 1] + Rp[2, 2] * R0[2, 2]
+                            d00 = Rp[0, 0] * R0[0, 0] * isx2 + Rp[0, 1] * R0[0, 1] * isy2 + Rp[0, 2] * R0[0, 2] * isz2
+                            d01 = Rp[0, 0] * R0[1, 0] * isx2 + Rp[0, 1] * R0[1, 1] * isy2 + Rp[0, 2] * R0[1, 2] * isz2
+                            d02 = Rp[0, 0] * R0[2, 0] * isx2 + Rp[0, 1] * R0[2, 1] * isy2 + Rp[0, 2] * R0[2, 2] * isz2
+                            d10 = Rp[1, 0] * R0[0, 0] * isx2 + Rp[1, 1] * R0[0, 1] * isy2 + Rp[1, 2] * R0[0, 2] * isz2
+                            d11 = Rp[1, 0] * R0[1, 0] * isx2 + Rp[1, 1] * R0[1, 1] * isy2 + Rp[1, 2] * R0[1, 2] * isz2
+                            d12 = Rp[1, 0] * R0[2, 0] * isx2 + Rp[1, 1] * R0[2, 1] * isy2 + Rp[1, 2] * R0[2, 2] * isz2
+                            d20 = Rp[2, 0] * R0[0, 0] * isx2 + Rp[2, 1] * R0[0, 1] * isy2 + Rp[2, 2] * R0[0, 2] * isz2
+                            d21 = Rp[2, 0] * R0[1, 0] * isx2 + Rp[2, 1] * R0[1, 1] * isy2 + Rp[2, 2] * R0[1, 2] * isz2
+                            d22 = Rp[2, 0] * R0[2, 0] * isx2 + Rp[2, 1] * R0[2, 1] * isy2 + Rp[2, 2] * R0[2, 2] * isz2
                             for di_b in range(5):
                                 for jj in range(4):
                                     vx = joints_w[di_b, jj, 0] - t0[0]
