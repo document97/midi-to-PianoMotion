@@ -142,6 +142,18 @@ The first run computes the finger pair-reach/strain table for the skeleton (defa
 - **Aim for at least an octave span with margin**: a real human hand spans roughly a 10th and many chords span an octave; scaling the hands modestly helps reduce omitted notes.
 - **The seat**: seated too close and too high, the thighs push into the keybed and the elbows bend too tightly. The present `DEFAULT_SEATING` is further back and lower. When the result is written into Blender, the bench top is lowered to the seated body, the feet are put on the floor and the ball of the right foot on the sustain pedal of the piano (`performer/staging.py`).
 
+## Exporting to Unreal Engine 5.6 (Optional)
+
+A standalone, strictly read-only exporter lives in [`pianist/ue56_export/`](pianist/ue56_export/README.md). It converts any baked `performer.blend` into a **UE 5.6 Interchange** centimeter-native ASCII asset package (60 fps constraint-free character bake preserving hand scaling and Morph Targets, auto-rigged single-skeleton 88-key + pedal `SK_Piano`, Principled BSDF + PNG material bridging, synced WAV audio, an auto-generated UE 5.6 one-click `ue56_import.py` Level Sequence assembler, and offline Blender round-trip verification):
+
+```bash
+cd pianist
+blender -b ../output/your_piece/performer.blend --python-exit-code 1 \
+    --python ue56_export/export_to_ue56.py -- --output /path/to/UE_Exports/your_piece
+```
+
+See [`pianist/ue56_export/README.md`](pianist/ue56_export/README.md) for `--mode skeletal|cache|both` (Alembic `.abc` cloth/Geometry Nodes support) and UE 5.6 import steps.
+
 ## License
 
 [AGPL-3.0](LICENSE)

@@ -142,6 +142,18 @@ blender -b ../output/your_piece/performer.blend --python checks/blend_audit.py -
 - **手跨度建议至少八度，留些余量为宜**：真人手掌大概可跨 10 度，不少和弦也是跨八度弹的，将手适当放大可能会降低漏音的数量。
 - **座位**：坐得太近、太高时，大腿会顶进琴键底板，手肘也弯得太紧。现在的 `DEFAULT_SEATING` 更靠后、更低。写入 Blender 时，琴凳面会降到坐着的身体下面，双脚落到地板上，右脚前掌踩在钢琴的延音踏板上（`performer/staging.py`）。
 
+## 导出到 Unreal Engine 5.6（可选）
+
+仓库提供完全独立的只读导出工具 [`pianist/ue56_export/`](pianist/ue56_export/README.md)，可将任意烘焙好的 `performer.blend` 导出为 **UE 5.6 Interchange** 厘米原生英文资产包（自动 60 fps 烘焙全部 MMD 约束与手部缩放、保留 Morph Targets、将 88 键+踏板+琴身合装为单骨骼 `SK_Piano`、桥接 MMD 材质为 PNG，并附带 UE 5.6 一键导入 + 自动组装 Level Sequence 脚本 `ue56_import.py` 与离线空场景回导自检）：
+
+```bash
+cd pianist
+blender -b ../output/your_piece/performer.blend --python-exit-code 1 \
+    --python ue56_export/export_to_ue56.py -- --output /path/to/UE_Exports/your_piece
+```
+
+详见 [`pianist/ue56_export/README.md`](pianist/ue56_export/README.md)（支持 `--mode skeletal|cache|both` 追加导出 Alembic `.abc` 保留布料/Geometry Nodes 形变）。
+
 ## 许可证
 
 [AGPL-3.0](LICENSE)
