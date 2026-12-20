@@ -367,7 +367,7 @@ def render(timeline, note_ids, path, duration=None, cut_releases=None, lead=0., 
             with wave.open(str(raw), 'rb') as reader:
                 channels, width = reader.getnchannels(), reader.getsampwidth()
                 samples = np.frombuffer(reader.readframes(reader.getnframes()), dtype='<i2').reshape(-1, channels)
-            if np.abs(samples.astype(np.int32)).max() < 32767 or gain < .01:
+            if samples.size == 0 or np.abs(samples.astype(np.int32)).max() < 32767 or gain < .01:
                 break
             gain /= 2
         audio = samples / 32768.

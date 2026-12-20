@@ -23,7 +23,7 @@ flowchart TD
 
 1. **Stage 1（规划）**：`reach_v2` 在 14-DOF 下求解双指可达/应变表并按 `rig_sha256 + 源码哈希` 缓存；`plan_parallel` 支持分轨、`L_over_R` 交叉、停泊手占位衰减与同键防乒乓；`DamperClock` 钳制止音释放。
 2. **Stage 2（三层编排与 30 Hz 热启动）**：`V2HandGeometry` 测量指腹/指蹼并打包 1 mm 高度场与动态白键窄颈区；`note_prep`（阻尼键深/自动滚奏/B 样条）→ `schedule`（统一白键宏 Y 走廊 + `±0.55 s` 乐句 Y 窗、触键/抛物线/C2 渐入释键回弹、休止分级与跨手门控让位）→ `expression`（基于 `MusicalIntent` 的多态手型与呼吸叠加）；R/L 并发单遍 30 Hz Schur-ALM，并由 `intro_outro` 生成约 `3.3–3.5 s` 单峰缓速起/收手弧线。
-3. **Stage 3（躯干与肘部）**：`Torso(calm_still=True)` + `elbows(decoupled_smooth=True)`（或复用 `--torso-cache`）。
+3. **Stage 3（躯干与肘部）**：`Torso(calm_still=False)`（可通过 `PIANOMOTION_CALM_STILL=1` 开启克制模式）+ `elbows(decoupled_smooth=True)`（或复用 `--torso-cache`）。
 4. **Stage 4（60 Hz 全耦合与闭环）**：并发构建一次 `sched60` 跨全部 5 轮复用；12 s 滑窗（`win=720, hop=540`）走 **Red-Black 两趟并行**（先并发偶数窗，再对偶数邻窗 C2 过渡锚定并并发奇数窗），窗内 `single_thread=True` 带状 Cholesky LM + 1-to-1 标量代价单调回溯线搜索 + 逐帧收敛守卫；完成 R→L→R 双向胶囊交互与躯干刷新后做 Body-Sync Polish，最后拼接 `gravity_fingers` 重力起/收手并跑终版肘部平滑。
 5. **Stage 5–6（烘焙、视线与导出）**：`bake_fast` 并行臂 IK / 指旋转 / 实达键深钳制 / 单调键面回弹 / 胶囊质检；`arm.smooth_forearm_twist_sequence` 零掌位误差低通前臂扭转；`eyes.solve` 零相位限速生成**眼 → 头 → 手**提前跟随与眨眼；异步渲染 `preview.wav` 并落盘全部产物。
 
@@ -35,7 +35,7 @@ flowchart TD
 
 | 类别 | 机制要点 |
 |---|---|
-| **指弓与多态手型** | 强 PIP 拱形 + 灵活 MCP 主击键铰链（主动 PIP 独立、按底微卸载 `0.9°`）；8 套演奏/悬空原型（`SHAPE_CURVED`/`ELONGATED`/`CARESS`/`VAULTED`/`IDLE_CASCADE`/`IDLE_OPEN`/`IDLE_VAULTED`/`DRAPED_AIR`）+ 2 套休止分级原型（`SHAPE_IDLE_REST_SHORT`/`LONG`）；空闲 MCP 微抬保黑键净空；C2 平滑护墙防折叠与过伸 |
+| **指弓与多态手型** | 强 PIP 拱形 + 灵活 MCP 主击键铰链（主动 PIP 独立、按底键床柔顺卸载）；8 套演奏/悬空原型（`SHAPE_CURVED`/`ELONGATED`/`CARESS`/`VAULTED`/`IDLE_CASCADE`/`IDLE_OPEN`/`IDLE_VAULTED`/`DRAPED_AIR`）+ 2 套休止分级原型（`SHAPE_IDLE_REST_SHORT`/`LONG`）；空闲 MCP 微抬保黑键净空；C2 平滑护墙防折叠与过伸 |
 | **解剖耦合与拇食指净空** | 双态 PIP–DIP 协同（`0.68`，悬空锁紧、触键柔顺）；MCP 侧副韧带屈曲-展收耦合（弯曲 >26° 最多收窄 28%）；基于 `rig.web` 的指蹼限位与扇面均衡，强化 `1–2` 拇食指防拥挤（`LATERAL_BOUNDS[1]` 尺侧收紧至 `10°`、`WEB_MIN_SPREAD_DEG[0]=26.5°`、`WEB_PINCH_K=24.0`）；双层 MCP+PIP 腱间联合（JT） |
 | **腕臂走廊与三轴阻尼松腕** | 自然略低手腕高度（`PLAY_PAD_CLEARANCE_M=14.0 mm`、`PLAY_PITCH_NOMINAL_DEG=17.5°`，手背相对小臂保持微仰角）；不对称三轴二阶弹簧阻尼（`ω_n=13.5, ζ=0.54`，沉腕缓冲充分、抬手与句末挑腕克制、非回腿目标俯仰下限 `+2.5°`）+ 轻柔连奏微脉冲 + Z 轴 60 Hz 抑振（`W_WD2[2]=5.8, W_WD3[2]=0.088`）；非对称尺/桡偏护墙（`-21°..+28°`）；拇指 CMC 耦合旋前（`±7.5°`）；C2 软臂长护墙（`0.980 * (l1 + l2)`） |
 | **接触、Y 轴平稳与静摩擦** | Boltzmann 平滑支撑指腹（`tau = 1.2–1.5 mm`）；`eval_idle_hover_contact` 对进入黑键区空闲指自动抬升 `12 mm` 黑键净空；统一白键宏 Y 基线 + `±0.55 s` 乐句 Y 包络 + 白键宽舒适悬停 Y 带 + 动态窄颈区；库仑静摩擦触键锁 X、随深度渐进锁 Y |
@@ -76,14 +76,14 @@ blender -b your_scene.blend --python-exit-code 1 `
 
 - **单一真理源**：参数统一收敛在 `config.py`；30 Hz / 60 Hz / 线搜索共用 `biomechanics.py` 与 `kernels.py` 单源核。
 - **职责单一**：按清晰职责拆分小模块（`note_prep`/`schedule`/`expression`/`intro_outro`），所有改进均通过通用生物力学与优化机制实现，不做单曲特判。
-- **自动锁死的底层护栏（63 项单测）**：纯 CPU `float64`、零 OpenMP `prange`/`parallel=True`、`@njit` ≤24 参数、V1/Blender 无 `numba` 洁净导入、26-DOF 解析梯度 vs 中心有限差分一致，以及空闲手/黑键净空/腰部躯干/眼头跟随/Y 轴/规划器回归。
+- **自动锁死的底层护栏（75 项单测）**：纯 CPU `float64`、零 OpenMP `prange`/`parallel=True`、`@njit` ≤24 参数、V1/Blender 无 `numba` 洁净导入、26-DOF 解析梯度 vs 中心有限差分一致，以及空闲手/黑键净空/腰部躯干/眼头跟随/Y 轴/规划器/踏板与边界条件回归（配合 [`../../checks/motion_quality_audit.py`](../../checks/motion_quality_audit.py) 离线质检）。
 - **缓存与文档同步**：新增公共编译模块须纳入 `__init__.py` 缓存失效监控（改外部内联常量时手动清 `livelier_faster_rewrite/__pycache__/*.nb*`）；架构变更同步更新本文档与 `tests/`。
 
 ---
 
 ## 测试与表现快照
 
-单元测试位于 [`../../tests/`](../../tests/)（[`test_biomechanics.py`](../../tests/test_biomechanics.py)、[`test_kernels_and_pool.py`](../../tests/test_kernels_and_pool.py)、[`test_musical_intent.py`](../../tests/test_musical_intent.py)、[`test_parity_solvers.py`](../../tests/test_parity_solvers.py)、[`test_v1_and_imports.py`](../../tests/test_v1_and_imports.py)，共 **63 项**）：
+单元测试位于 [`../../tests/`](../../tests/)（[`test_biomechanics.py`](../../tests/test_biomechanics.py)、[`test_kernels_and_pool.py`](../../tests/test_kernels_and_pool.py)、[`test_musical_intent.py`](../../tests/test_musical_intent.py)、[`test_parity_solvers.py`](../../tests/test_parity_solvers.py)、[`test_v1_and_imports.py`](../../tests/test_v1_and_imports.py)、[`test_audit_regressions.py`](../../tests/test_audit_regressions.py)，共 **75 项**）：
 
 ```powershell
 $env:PIANOMOTION_TEST_RIG = "<绝对路径>/rig.json"

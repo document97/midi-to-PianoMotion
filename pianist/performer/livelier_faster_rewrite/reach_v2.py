@@ -54,8 +54,11 @@ PAIR_OK_TOL_M = 0.00105
 def _v2_code_digest():
     h = hashlib.sha256()
     base = Path(__file__).parent
-    for fname in ('config.py', 'geometry.py', 'kernels.py', 'packs.py', 'reach_v2.py'):
-        h.update((base / fname).read_bytes())
+    for fname in (
+        'config.py', 'geometry.py', 'kernels.py', 'packs.py', 'reach_v2.py',
+        '../kinematics.py', '../arm.py', '../regions.py', '../checks.py',
+    ):
+        h.update((base / fname).resolve().read_bytes())
     return h.hexdigest()[:12]
 
 

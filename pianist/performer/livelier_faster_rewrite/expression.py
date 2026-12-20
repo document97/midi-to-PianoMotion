@@ -191,6 +191,7 @@ def _group_onset_clusters(cleaned, keys_raw, hand_key, musical_intent, _loud_of,
 def _apply_expression_overlay(
     cleaned, clusters, times, dt, hz, side, hand_key, ct, air,
     hover_weights, hover_heights, lap_pose6, lap_f, quick_reaches, musical_intent, mi_prof,
+    wsign=None,
 ):
     """Apply active-span expression (post-onset cushion drops, thumb-under tunnels, quick outer
     reaches, active-only elliptical arpeggio waves, physical-edge phrase floats merged cleanly
@@ -832,11 +833,17 @@ def _apply_expression_overlay(
     w_rs = np.clip(np.asarray(air.get('idle_rest_short_w', np.zeros(T)), dtype=np.float64), 0.0, 1.0) * IDLE_REST_SHORT_RELAX_W
     w_rl = np.clip(np.asarray(air.get('idle_rest_long_w', np.zeros(T)), dtype=np.float64), 0.0, 1.0) * IDLE_REST_LONG_RELAX_W
     if np.any(w_rs > 1e-4) or np.any(w_rl > 1e-4):
+        wsign_arr = np.ones(6, dtype=np.float64) if wsign is None else np.asarray(wsign, dtype=np.float64)
         for di in range(5):
+            lat_mul = side * float(wsign_arr[di + 1])
             if np.any(w_rs > 1e-4):
-                q_pref[:, di, :] += w_rs[:, None] * (Q_REST_SHORT[di][None, :] - q_pref[:, di, :])
+                tgt_s = Q_REST_SHORT[di].copy()
+                tgt_s[0] *= lat_mul
+                q_pref[:, di, :] += w_rs[:, None] * (tgt_s[None, :] - q_pref[:, di, :])
             if np.any(w_rl > 1e-4):
-                q_pref[:, di, :] += w_rl[:, None] * (Q_REST_LONG[di][None, :] - q_pref[:, di, :])
+                tgt_l = Q_REST_LONG[di].copy()
+                tgt_l[0] *= lat_mul
+                q_pref[:, di, :] += w_rl[:, None] * (tgt_l[None, :] - q_pref[:, di, :])
 
     if lap_pose6 is not None and lap_f is not None and np.any(lap_blend > 1e-4):
         lb_col = lap_blend[:, None, None]

@@ -144,29 +144,51 @@ class V2WristPath:
         self.t0 = float(self.times[0])
         self.dt = float(self.times[1] - self.times[0]) if len(self.times) > 1 else 1.0 / 60.0
         self.n = len(self.times)
+        if self.n <= 2:
+            self._uniform = True
+        else:
+            diffs = np.diff(self.times)
+            self._uniform = bool(self.dt > 0.0 and np.allclose(diffs, self.dt, rtol=1e-4, atol=1e-6))
         if trip_attrs:
             for k, v in trip_attrs.items():
                 setattr(self, k, v)
 
     def __call__(self, t):
         t = float(t)
-        if t <= self.t0:
+        if self.n <= 1 or t <= self.t0:
             return self.data[0].copy()
-        u = (t - self.t0) / self.dt
-        i = int(u)
-        if i >= self.n - 1:
+        if t >= float(self.times[-1]):
             return self.data[-1].copy()
-        f = u - i
+        if self._uniform:
+            u = (t - self.t0) / self.dt
+            i = int(u)
+            if i >= self.n - 1:
+                return self.data[-1].copy()
+            f = u - i
+            return (1.0 - f) * self.data[i] + f * self.data[i + 1]
+        i = int(np.searchsorted(self.times, t, side='right')) - 1
+        i = max(0, min(i, self.n - 2))
+        span = float(self.times[i + 1] - self.times[i])
+        f = (t - float(self.times[i])) / span if span > 1e-12 else 0.0
         return (1.0 - f) * self.data[i] + f * self.data[i + 1]
 
     def eval_batch(self, ts):
-        """Vectorized linear interpolation matching `__call__` on 1D query array `ts` -> `(len(ts), 6)`."""
+        """Vectorized linear interpolation matching `__call__` on 1D query array `ts` -> `(len(ts), D)`."""
         ts = np.asarray(ts, dtype=np.float64)
-        u = (ts - self.t0) / self.dt
-        u = np.clip(u, 0.0, float(self.n - 1))
-        i0 = np.floor(u).astype(np.int64)
-        i1 = np.minimum(i0 + 1, self.n - 1)
-        f = (u - i0)[:, None]
+        if self.n <= 1:
+            return np.repeat(self.data[:1], len(ts), axis=0)
+        if self._uniform:
+            u = (ts - self.t0) / self.dt
+            u = np.clip(u, 0.0, float(self.n - 1))
+            i0 = np.floor(u).astype(np.int64)
+            i1 = np.minimum(i0 + 1, self.n - 1)
+            f = (u - i0)[:, None]
+            return (1.0 - f) * self.data[i0] + f * self.data[i1]
+        tc = np.clip(ts, self.t0, float(self.times[-1]))
+        i0 = np.clip(np.searchsorted(self.times, tc, side='right') - 1, 0, self.n - 2)
+        i1 = i0 + 1
+        span = self.times[i1] - self.times[i0]
+        f = np.where(span > 1e-12, (tc - self.times[i0]) / np.where(span > 1e-12, span, 1.0), 0.0)[:, None]
         return (1.0 - f) * self.data[i0] + f * self.data[i1]
 
 
@@ -188,9 +210,14 @@ class _IntroOutroPath:
 
     def eval_batch(self, ts):
         ts = np.asarray(ts, dtype=np.float64)
-        out = np.empty((len(ts), 5), dtype=np.float64)
-        for i, t in enumerate(ts):
-            out[i] = self(float(t))
+        if len(ts) == 0:
+            dim = self.wp_intro.data.shape[1] if self.wp_intro is not None else self.wp_outro.data.shape[1]
+            return np.empty((0, dim), dtype=np.float64)
+        first = np.asarray(self(float(ts[0])), dtype=np.float64)
+        out = np.empty((len(ts), first.shape[0]), dtype=np.float64)
+        out[0] = first
+        for i in range(1, len(ts)):
+            out[i] = self(float(ts[i]))
         return out
 
 
@@ -307,7 +334,7 @@ def _build_intro_outro_skeleton(hand, notes_hand, w_start_v1, w_end_v1, rest_v, 
                                 q_end_dict=None, bed_front_y=None, white_top_z=None,
                                 build_intro_grav=True,
                                 times_solve60=None, w6_solve60=None, q_solve60=None,
-                                geom=None, shoulder_at=None):
+                                geom=None, shoulder_at=None, t_last=None):
     """Construct C3 minimum-snap intro (lap-to-keys) and outro (keys-to-lap) curves with exact
     C2 boundary continuity onto the converged 60 Hz playing trajectories (zero splice jump,
     zero mannequin freeze, zero keybed/thigh clipping)."""
@@ -319,7 +346,7 @@ def _build_intro_outro_skeleton(hand, notes_hand, w_start_v1, w_end_v1, rest_v, 
     if not mine:
         return None
     t_first = float(max(min(n.touch for n in mine), min(n.onset for n in mine) - 0.032))
-    t_last = float(max(n.release for n in mine))
+    t_last = float(t_last) if t_last is not None else float(max(n.release for n in mine))
     start_pitch = float(w_start_v1[5])
     end_pitch = float(w_end_v1[5])
 

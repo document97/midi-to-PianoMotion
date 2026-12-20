@@ -354,22 +354,35 @@ def _eval_frame_biomech_and_priors(
 
     # 5. Forearm wrist radial/ulnar deviation guard
     if aw_t < 0.35:
-        fx = 0.0; fy = 0.0
+        fx = 0.0; fy = 0.0; dfx_dwx = 0.0
         if rig.has_el:
             fx = xt[0] - win.el_arr[t, 0]
             fy = xt[1] - win.el_arr[t, 1]
+            dfx_dwx = 1.0
         elif rig.has_sh:
             rest_ex = win.sh_arr[t, 0] + side * 0.045
             el_x = rest_ex + 0.32 * (xt[0] - rest_ex)
             fx = xt[0] - el_x
             fy = xt[1] - (win.sh_arr[t, 1] + 0.055)
+            dfx_dwx = 0.68
         if fy > 0.03:
             fyaw = math.degrees(math.atan2(fx, fy))
             r_dev, j_dev = eval_wrist_dev_guard(xt[3], fyaw, side, 1.0 - 0.45 * wf_t)
             if r_dev != 0.0:
                 if compute_hg:
-                    g_t[3] += j_dev * r_dev
-                    H_t[3, 3] += j_dev * j_dev
+                    inv_r2 = (180.0 / math.pi) / (fx * fx + fy * fy)
+                    j0 = j_dev * (fy * inv_r2) * dfx_dwx
+                    j1 = j_dev * (-fx * inv_r2)
+                    j3 = j_dev
+                    g_t[0] += j0 * r_dev
+                    g_t[1] += j1 * r_dev
+                    g_t[3] += j3 * r_dev
+                    H_t[0, 0] += j0 * j0
+                    H_t[0, 1] += j0 * j1; H_t[1, 0] += j0 * j1
+                    H_t[0, 3] += j0 * j3; H_t[3, 0] += j0 * j3
+                    H_t[1, 1] += j1 * j1
+                    H_t[1, 3] += j1 * j3; H_t[3, 1] += j1 * j3
+                    H_t[3, 3] += j3 * j3
                 else:
                     c_t += 0.5 * r_dev * r_dev
 
@@ -439,6 +452,8 @@ def _assemble_coupled26_chunk(i0, i1, X, win, rig, wts, hg, hf, H_all, g_all, ce
     J_d = np.empty((6, 10), dtype=np.float64)
     r0 = np.empty(6, dtype=np.float64)
     J_cap = np.empty(8, dtype=np.float64)
+    J_bi = np.empty(26, dtype=np.float64)
+    joints_bi_tmp = np.empty((5, 4, 3), dtype=np.float64)
     kd_zero = np.zeros(128, dtype=np.float64)
 
     w_scales = wts.w_scales
@@ -489,7 +504,11 @@ def _assemble_coupled26_chunk(i0, i1, X, win, rig, wts, hg, hf, H_all, g_all, ce
 
         act_any_t = False
         worst_ce_t = 0.0
-        do_cap_pert = (wts.w_cap_intra > 0.0 and aw_t < 0.70)
+        near_other_t = (
+            rig.has_other and aw_t < 0.35 and win.other_w[t, 2] > white_top - 0.025
+            and abs(xt[0] - win.other_w[t, 0]) < 0.25 and abs(xt[2] - win.other_w[t, 2]) < 0.11
+        )
+        do_cap_pert = (wts.w_cap_intra > 0.0 and aw_t < 0.70) or near_other_t
         wall_scale = (1.0 - aw_t) if aw_t < 0.70 else 0.0
         t_no = (win.w_pref[t, 1] - (rig.nw_y + 0.008)) / 0.012
         if t_no < 0.0:
@@ -784,20 +803,69 @@ def _assemble_coupled26_chunk(i0, i1, X, win, rig, wts, hg, hf, H_all, g_all, ce
                     bi0 = bimanual_capsule_rms(joints_w, cap_rad, win.other_joints[t], rig.other_rad, wts.bi_margin)
                     if bi0 > 1e-6:
                         h_bi, dh_bi = smooth_hinge(bi0, 0.004)
+                        for k in range(26):
+                            J_bi[k] = 0.0
                         for k in range(3):
                             joints_w[:, :, k] += h_xyz
                             bi1 = bimanual_capsule_rms(joints_w, cap_rad, win.other_joints[t], rig.other_rad, wts.bi_margin)
                             joints_w[:, :, k] -= h_xyz
                             dh_dk = dh_bi * ((bi1 - bi0) * inv_h_xyz)
                             if k == 0:
-                                J_cap[0] = (bi_gate * dh_dk + d_bi_gate_dx0 * h_bi) * wts.k_bi
+                                J_bi[0] = (bi_gate * dh_dk + d_bi_gate_dx0 * h_bi) * wts.k_bi
                             else:
-                                J_cap[k] = (bi_gate * dh_dk) * wts.k_bi
+                                J_bi[k] = (bi_gate * dh_dk) * wts.k_bi
+                        # Wrist rotation DOFs 3..5 via exact relative rotation dR = R_rot_pert @ R0^T
+                        for k in range(3):
+                            Rp = R_rot_pert[k]
+                            d00 = Rp[0, 0] * R0[0, 0] + Rp[0, 1] * R0[0, 1] + Rp[0, 2] * R0[0, 2]
+                            d01 = Rp[0, 0] * R0[1, 0] + Rp[0, 1] * R0[1, 1] + Rp[0, 2] * R0[1, 2]
+                            d02 = Rp[0, 0] * R0[2, 0] + Rp[0, 1] * R0[2, 1] + Rp[0, 2] * R0[2, 2]
+                            d10 = Rp[1, 0] * R0[0, 0] + Rp[1, 1] * R0[0, 1] + Rp[1, 2] * R0[0, 2]
+                            d11 = Rp[1, 0] * R0[1, 0] + Rp[1, 1] * R0[1, 1] + Rp[1, 2] * R0[1, 2]
+                            d12 = Rp[1, 0] * R0[2, 0] + Rp[1, 1] * R0[2, 1] + Rp[1, 2] * R0[2, 2]
+                            d20 = Rp[2, 0] * R0[0, 0] + Rp[2, 1] * R0[0, 1] + Rp[2, 2] * R0[0, 2]
+                            d21 = Rp[2, 0] * R0[1, 0] + Rp[2, 1] * R0[1, 1] + Rp[2, 2] * R0[1, 2]
+                            d22 = Rp[2, 0] * R0[2, 0] + Rp[2, 1] * R0[2, 1] + Rp[2, 2] * R0[2, 2]
+                            for di_b in range(5):
+                                for jj in range(4):
+                                    vx = joints_w[di_b, jj, 0] - t0[0]
+                                    vy = joints_w[di_b, jj, 1] - t0[1]
+                                    vz = joints_w[di_b, jj, 2] - t0[2]
+                                    joints_bi_tmp[di_b, jj, 0] = t0[0] + d00 * vx + d01 * vy + d02 * vz
+                                    joints_bi_tmp[di_b, jj, 1] = t0[1] + d10 * vx + d11 * vy + d12 * vz
+                                    joints_bi_tmp[di_b, jj, 2] = t0[2] + d20 * vx + d21 * vy + d22 * vz
+                            bi1 = bimanual_capsule_rms(joints_bi_tmp, cap_rad, win.other_joints[t], rig.other_rad, wts.bi_margin)
+                            J_bi[3 + k] = (bi_gate * dh_bi * ((bi1 - bi0) * inv_h_ang)) * wts.k_bi
+                        # Finger joint DOFs 6..25 reusing precomputed joints_pert
+                        for di_b in range(5):
+                            for jj in range(4):
+                                joints_bi_tmp[di_b, jj, 0] = joints_w[di_b, jj, 0]
+                                joints_bi_tmp[di_b, jj, 1] = joints_w[di_b, jj, 1]
+                                joints_bi_tmp[di_b, jj, 2] = joints_w[di_b, jj, 2]
+                        for di_b in range(5):
+                            base_qb = 6 + di_b * 4
+                            for k in range(4):
+                                for jj in range(4):
+                                    joints_bi_tmp[di_b, jj, 0] = joints_pert[di_b, k, jj, 0]
+                                    joints_bi_tmp[di_b, jj, 1] = joints_pert[di_b, k, jj, 1]
+                                    joints_bi_tmp[di_b, jj, 2] = joints_pert[di_b, k, jj, 2]
+                                bi1 = bimanual_capsule_rms(joints_bi_tmp, cap_rad, win.other_joints[t], rig.other_rad, wts.bi_margin)
+                                J_bi[base_qb + k] = (bi_gate * dh_bi * ((bi1 - bi0) * inv_h_ang)) * wts.k_bi
+                            for jj in range(4):
+                                joints_bi_tmp[di_b, jj, 0] = joints_w[di_b, jj, 0]
+                                joints_bi_tmp[di_b, jj, 1] = joints_w[di_b, jj, 1]
+                                joints_bi_tmp[di_b, jj, 2] = joints_w[di_b, jj, 2]
                         rbi0 = (bi_gate * h_bi) * wts.k_bi
-                        for c in range(3):
-                            g_t[c] += J_cap[c] * rbi0
-                            for r in range(c, 3):
-                                val = J_cap[r] * J_cap[c]
+                        for c in range(26):
+                            jc = J_bi[c]
+                            if jc == 0.0:
+                                continue
+                            g_t[c] += jc * rbi0
+                            for r in range(c, 26):
+                                jr = J_bi[r]
+                                if jr == 0.0:
+                                    continue
+                                val = jr * jc
                                 H_t[r, c] += val
                                 if r != c:
                                     H_t[c, r] += val

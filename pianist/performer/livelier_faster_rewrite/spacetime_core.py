@@ -829,21 +829,34 @@ def _add_wrist_window_priors_30(W_w, g_w, H_w, pr):
                 H_w[t, 2, 0] += jr2 * u2 * u0; H_w[t, 2, 1] += jr2 * u2 * u1; H_w[t, 2, 2] += jr2 * u2 * u2
 
         if aw_t < 0.35:
-            fx = 0.0; fy = 0.0
+            fx = 0.0; fy = 0.0; dfx_dwx = 0.0
             if pr.has_el:
                 fx = W_w[t, 0] - pr.el_w[t, 0]
                 fy = W_w[t, 1] - pr.el_w[t, 1]
+                dfx_dwx = 1.0
             elif pr.has_sh:
                 rest_ex = pr.sh_w[t, 0] + side * 0.045
                 el_x = rest_ex + 0.32 * (W_w[t, 0] - rest_ex)
                 fx = W_w[t, 0] - el_x
                 fy = W_w[t, 1] - (pr.sh_w[t, 1] + 0.055)
+                dfx_dwx = 0.68
             if fy > 0.03:
                 fyaw = math.degrees(math.atan2(fx, fy))
                 r_dev, j_dev = eval_wrist_dev_guard(W_w[t, 3], fyaw, side, 1.0 - 0.45 * wf_t)
                 if r_dev != 0.0:
-                    g_w[t, 3] += j_dev * r_dev
-                    H_w[t, 3, 3] += j_dev * j_dev
+                    inv_r2 = (180.0 / math.pi) / (fx * fx + fy * fy)
+                    j0 = j_dev * (fy * inv_r2) * dfx_dwx
+                    j1 = j_dev * (-fx * inv_r2)
+                    j3 = j_dev
+                    g_w[t, 0] += j0 * r_dev
+                    g_w[t, 1] += j1 * r_dev
+                    g_w[t, 3] += j3 * r_dev
+                    H_w[t, 0, 0] += j0 * j0
+                    H_w[t, 0, 1] += j0 * j1; H_w[t, 1, 0] += j0 * j1
+                    H_w[t, 0, 3] += j0 * j3; H_w[t, 3, 0] += j0 * j3
+                    H_w[t, 1, 1] += j1 * j1
+                    H_w[t, 1, 3] += j1 * j3; H_w[t, 3, 1] += j1 * j3
+                    H_w[t, 3, 3] += j3 * j3
 
         if pr.has_ow and aw_t < 0.35:
             ow0 = pr.ow_w[t, 0]; ow2 = pr.ow_w[t, 2]
@@ -944,7 +957,7 @@ def _add_banded_smoothness(ab, g_C, C, d_grev, w1_quad, c0, c1, c2, w2_quad, wd1
         wd2_sq = wd2_base[j] * wd2_base[j]
         for k in range(K - 2):
             sm2 = still_seg[k] if still_seg[k] < still_seg[k + 1] else still_seg[k + 1]
-            bk = (w2_quad[k] * wd2_sq) / (1.0 + 3.0 * sm2)
+            bk = (w2_quad[k] * wd2_sq) * (1.0 + 3.0 * sm2)
             a0, a1, a2 = c0[k], c1[k], c2[k]
             d2v = a0 * C[k, j] + a1 * C[k + 1, j] + a2 * C[k + 2, j]
             col0 = k * 6 + j
@@ -1014,8 +1027,9 @@ def solve_hand_spacetime_alm(
         else:
             z_lo_all, y_lo_all, p_lo_all = z_lo_play, y_lo_play, -20.0
             r_lo_all, r_hi_all = r_lo_play, r_hi_play
+        p_hi_all = max(float(PLAY_PITCH_CEIL_DEG), float(lap_pose6[4]) + 4.0) if lap_pose6 is not None else float(PLAY_PITCH_CEIL_DEG)
         w_lb6 = np.array([-0.68, y_lo_all, z_lo_all, -42.0, p_lo_all, r_lo_all], dtype=np.float64)
-        w_ub6 = np.array([ 0.68, float(nw[1]) + 0.060, white_top + 0.140, 42.0, float(PALM_PITCH) + 3.0, r_hi_all], dtype=np.float64)
+        w_ub6 = np.array([ 0.68, float(nw[1]) + 0.068, white_top + 0.140, 42.0, p_hi_all, r_hi_all], dtype=np.float64)
         sh60 = (np.column_stack([np.interp(times_60, times_30, shoulders_30[:, c]) for c in range(3)])
                 if shoulders_30 is not None else None)
         el60 = (np.column_stack([np.interp(times_60, times_30, elbows_30[:, c]) for c in range(3)])
@@ -1103,8 +1117,9 @@ def solve_hand_spacetime_alm(
     else:
         z_lo_all, y_lo_all, p_lo_all = z_lo_play, y_lo_play, -20.0
         r_lo_all, r_hi_all = r_lo_play, r_hi_play
+    p_hi_all = max(float(PLAY_PITCH_CEIL_DEG), float(lap_pose6[4]) + 4.0) if lap_pose6 is not None else float(PLAY_PITCH_CEIL_DEG)
     w_lb6 = np.array([-0.68, y_lo_all, z_lo_all, -42.0, p_lo_all, r_lo_all], dtype=np.float64)
-    w_ub6 = np.array([ 0.68, float(nw[1]) + 0.060, white_top + 0.140, 42.0, float(PALM_PITCH) + 3.0, r_hi_all], dtype=np.float64)
+    w_ub6 = np.array([ 0.68, float(nw[1]) + 0.068, white_top + 0.140, 42.0, p_hi_all, r_hi_all], dtype=np.float64)
 
     wd1_base = np.array(PASS1_W_WD1, dtype=np.float64)
     v_knee   = np.array(W_VKNEE, dtype=np.float64)

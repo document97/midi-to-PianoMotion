@@ -81,7 +81,7 @@ def load_or_compute_tables(rig_path):
     rig_path = Path(rig_path).resolve()
     rig_sha = hashlib.sha256(rig_path.read_bytes()).hexdigest()
     h_code = hashlib.sha256()
-    for fname in ('hand_ranges.py', 'kinematics.py', 'pose.py'):
+    for fname in ('hand_ranges.py', 'kinematics.py', 'pose.py', 'arm.py', 'coherence.py'):
         h_code.update((Path(__file__).parent / fname).read_bytes())
     code_sha = h_code.hexdigest()
     cache = rig_path.parent / f'hand_tables_{rig_sha[:12]}_{code_sha[:8]}.json'

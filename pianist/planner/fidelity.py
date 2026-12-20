@@ -61,6 +61,10 @@ def compare(timeline, kept_ids, cut_releases, source_ids=None, reference=None):
     else:
         plan = band_levels(synthesize(timeline, kept_ids, cut_releases=cut_releases)[0])
     frames = min(len(reference), len(plan))
+    if frames == 0:
+        report = {name: 0.0 for name, _, _ in BANDS}
+        report['overall'] = 0.0
+        return report, reference[:0]
     reference, plan = reference[:frames], plan[:frames]
     floor = reference.max() - 60
     centres = np.array([np.sqrt(a * b) for a, b in zip(EDGES, EDGES[1:])])

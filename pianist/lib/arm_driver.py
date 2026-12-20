@@ -51,7 +51,7 @@ class ArmDriver:
     def __init__(self,arm,hand,palm_quaternion,palm_forward=None):
         self.arm=arm;self.hand=hand;self.side='左' if hand=='L' else '右';self.sign=-1 if hand=='L' else 1
         self.upper=arm.pose.bones[self.side+'腕'];self.elbow=arm.pose.bones[self.side+'ひじ'];self.wrist=arm.pose.bones[self.side+'手首']
-        self.twists=[arm.pose.bones[self.side+name] for name in ('腕捩','手捩')]
+        self.twists=[arm.pose.bones[self.side+name] for name in ('腕捩','手捩') if (self.side+name) in arm.pose.bones]
         self.palm=Quaternion(palm_quaternion).normalized()
         self.palm_forward=Vector(palm_forward if palm_forward is not None else self.palm@Vector((0,1,0))).normalized()
         for bone in self.twists:

@@ -22,7 +22,17 @@ def load_raw(inputs):
     if missing:
         raise ValueError(f'piece inputs missing: {missing}')
     rig_path = inputs.get('rig_path')
-    paths = {k: DATA / v for k, v in {**DEFAULT_INPUTS, **{k: v for k, v in inputs.items() if k != 'rig_path'}}.items()}
+    env_data = inputs.get('envelopes_data')
+    rad_data = inputs.get('radii_data')
+    explicit_env = 'envelopes' in inputs
+    explicit_rad = 'radii' in inputs
+    paths = {
+        k: DATA / v
+        for k, v in {
+            **DEFAULT_INPUTS,
+            **{k: v for k, v in inputs.items() if k not in ('rig_path', 'envelopes_data', 'radii_data')},
+        }.items()
+    }
     env_override = os.environ.get('PIANOMOTION_ENVELOPES')
     rad_override = os.environ.get('PIANOMOTION_RADII')
     if env_override:
@@ -30,13 +40,31 @@ def load_raw(inputs):
     if rad_override:
         paths['radii'] = Path(rad_override).resolve()
     keyboard = load_json(rig_path)['keyboard'] if rig_path else load_json(paths['keyboard_plan'])['keyboard']
-    if rig_path and (not env_override or not rad_override):
+    need_auto_env = rig_path and (env_data is None) and (not env_override) and (not explicit_env)
+    need_auto_rad = rig_path and (rad_data is None) and (not rad_override) and (not explicit_rad)
+    auto_env = auto_rad = None
+    if need_auto_env or need_auto_rad:
         from performer.hand_ranges import load_or_compute_tables
         auto_env, auto_rad = load_or_compute_tables(rig_path)
-        envelopes = load_json(paths['envelopes'])['envelopes'] if env_override else auto_env
-        radii = load_json(paths['radii'])['radii'] if rad_override else auto_rad
+    if env_override:
+        envelopes = load_json(paths['envelopes'])['envelopes']
+    elif env_data is not None:
+        envelopes = env_data
+    elif explicit_env:
+        envelopes = load_json(paths['envelopes'])['envelopes']
+    elif auto_env is not None:
+        envelopes = auto_env
     else:
         envelopes = load_json(paths['envelopes'])['envelopes']
+    if rad_override:
+        radii = load_json(paths['radii'])['radii']
+    elif rad_data is not None:
+        radii = rad_data
+    elif explicit_rad:
+        radii = load_json(paths['radii'])['radii']
+    elif auto_rad is not None:
+        radii = auto_rad
+    else:
         radii = load_json(paths['radii'])['radii']
     return dict(timeline=load_json(paths['timeline']), demands=load_json(paths['demands']),
                 keyboard=keyboard, envelopes=envelopes, radii=radii,

@@ -22,7 +22,7 @@ class TestBiomechanicsGradients(unittest.TestCase):
         for di in range(4):
             self.assertLess(cfg.POSTURE_PIP_LO[di], cfg.POSTURE_PIP_HI[di])
             self.assertLess(cfg.POSTURE_DIP_LO[di], cfg.POSTURE_DIP_HI[di])
-        for pa in range(3):
+        for pa in range(4):
             self.assertLess(cfg.WEB_MIN_SPREAD_DEG[pa], cfg.WEB_MAX_SPREAD_DEG[pa])
             self.assertGreaterEqual(cfg.WEB_PREF_SPREAD_DEG[pa], cfg.WEB_MIN_SPREAD_DEG[pa])
             self.assertLessEqual(cfg.WEB_PREF_SPREAD_DEG[pa], cfg.WEB_MAX_SPREAD_DEG[pa])
@@ -106,7 +106,7 @@ class TestBiomechanicsGradients(unittest.TestCase):
 
     def test_eval_web_spread_pair_fd(self):
         eps = 1e-6
-        for pa in range(3):
+        for pa in range(4):
             for qa0 in (-20.0, -4.0, 0.0, 16.0):
                 for qb0 in (-20.0, 3.0, 18.0):
                     _, jaw, jbw, _, jal, jbl = bio.eval_web_spread_pair(pa, qa0, qb0, 6.0, 0.9, 1.0, -1.0, 0.25, 1.0)
@@ -183,7 +183,7 @@ class TestBiomechanicsGradients(unittest.TestCase):
 
     def test_eval_jt_cohesion_pair_fd(self):
         eps = 1e-6
-        for pa in range(3):
+        for pa in range(4):
             for qa1, qb1 in ((-22.0, 16.0), (0.0, 4.0), (19.0, -17.0)):
                 qa2, qb2 = 44.0, 18.0
                 for act_a, act_b in ((0.0, 0.0), (1.0, 0.0), (0.6, 0.9)):

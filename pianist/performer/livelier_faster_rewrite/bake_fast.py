@@ -589,6 +589,7 @@ def _bake_hand_chunk(i0, i1, arm, hg, hf, inp, out):
                     p_max = ap_d
         allow_brush = (n_act > 1) and ((p_max - p_min) >= _BRUSH_SPAN)
         on_lap = inp.lap_mask[i]
+        has_lap_ref = inp.lap_ref_5[0] > -1e8
         worst_pen = 0.0
         lap_worst = 0.0
 
@@ -658,13 +659,13 @@ def _bake_hand_chunk(i0, i1, arm, hg, hf, inp, out):
                     segs_e[di, 2, 1] - segs_s[di, 0, 1],
                 ))
 
-                if has_hf or on_lap:
+                if has_hf or has_lap_ref:
                     eval_skin_world_into(
                         pts_clr, di, m0, m1, m2, palm_R, palm_t,
                         hf.clr_n, hf.clr_w, hf.clr_loc, hf.clr_static,
                     )
                     nv_c = hf.clr_n[di]
-                    if on_lap:
+                    if has_lap_ref and inp.lap_ref_5[di] > -1e8:
                         z_cmin = pts_clr[0, 2]
                         for v_i in range(1, nv_c):
                             if pts_clr[v_i, 2] < z_cmin:
@@ -712,6 +713,19 @@ def _bake_hand_chunk(i0, i1, arm, hg, hf, inp, out):
         if do_checks:
             out.pen[i] = worst_pen
             out.lap_pen[i] = lap_worst if lap_worst > 0.0 else 0.0
+            lx = arm.side * palm_R[0, 0]
+            ly = arm.side * palm_R[1, 0]
+            lz = arm.side * palm_R[2, 0]
+            for gi in range(3):
+                da_g = gi + 1
+                db_g = gi + 2
+                p_a = 0.5 * ((segs_s[da_g, 0, 0] + segs_e[da_g, 0, 0]) * lx + (segs_s[da_g, 0, 1] + segs_e[da_g, 0, 1]) * ly + (segs_s[da_g, 0, 2] + segs_e[da_g, 0, 2]) * lz)
+                p_b = 0.5 * ((segs_s[db_g, 0, 0] + segs_e[db_g, 0, 0]) * lx + (segs_s[db_g, 0, 1] + segs_e[db_g, 0, 1]) * ly + (segs_s[db_g, 0, 2] + segs_e[db_g, 0, 2]) * lz)
+                d_a = 0.5 * ((segs_s[da_g, 2, 0] + segs_e[da_g, 2, 0]) * lx + (segs_s[da_g, 2, 1] + segs_e[da_g, 2, 1]) * ly + (segs_s[da_g, 2, 2] + segs_e[da_g, 2, 2]) * lz)
+                d_b = 0.5 * ((segs_s[db_g, 2, 0] + segs_e[db_g, 2, 0]) * lx + (segs_s[db_g, 2, 1] + segs_e[db_g, 2, 1]) * ly + (segs_s[db_g, 2, 2] + segs_e[db_g, 2, 2]) * lz)
+                gp_p = p_b - p_a
+                gp_d = d_b - d_a
+                out.f_gap[i, gi] = gp_p if gp_p < gp_d else gp_d
             for pi in range(4):
                 da = pi; db = pi + 1
                 best_ov = -1e30
@@ -929,7 +943,8 @@ def bake_frames_fast(
             arm_ok=frames[f'{h}_arm_ok'], thumb_tw=frames[f'{h}_thumb_twist'],
             values=frames[f'{h}_values'], root_q=frames[f'{h}_root_q'], child_euler=frames[f'{h}_child_euler'],
             pen=frames[f'{h}_penetration'], lap_pen=frames[f'{h}_lap_penetration'],
-            brush=frames[f'{h}_brush'], f_overlap=frames[f'{h}_finger_overlap'],
+            brush=frames[f'{h}_brush'], f_gap=frames[f'{h}_finger_gap'],
+            f_overlap=frames[f'{h}_finger_overlap'],
             pointing=frames[f'{h}_pointing'], raised=frames[f'{h}_raised'],
             segs_s=segs_s, segs_e=segs_e, kd_clamp=kd_clamp,
         )

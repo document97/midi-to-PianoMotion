@@ -331,13 +331,13 @@ def neutral_scene(cal, seating=None):
     """The bake's neutral state (setup()), without HandModel / mesh clearance objects, on the performer's seat."""
     (arm, skin), scene = character(), bpy.context.scene
     set_time(scene, 0)
-    # Record slide_bone BEFORE optional bone stripping so standing/foot-IK ancestor exclusions remain intact.
+    strip_under_skirt_bones(arm)
+    # Record slide_bone AFTER optional bone stripping so performer_slide_bone always references a surviving bone.
     torso_pb = arm.pose.bones.get('上半身')
     if torso_pb is not None and 'performer_slide_bone' not in arm:
         sb = slide_bone(arm, torso_pb)
-        if sb:
+        if sb and sb in arm.pose.bones:
             arm['performer_slide_bone'] = sb
-    strip_under_skirt_bones(arm)
     keyboard = measured_keyboard()
     seating = PERFORMER_SEATING if seating is None else seating
     cal = dict(cal, ergonomics=dict(cal.get('ergonomics', {}), world_root_offset=list(seating)))

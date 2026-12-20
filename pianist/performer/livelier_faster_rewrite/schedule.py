@@ -604,9 +604,9 @@ def _plan_air_trajectories(
                         kx_tgt = 0.5 * (kx_lo_j + kx_hi_j)
                         oa = other_occ['active'][i:j]
                         if side > 0:
-                            encroach = oa & (other_occ['hi'][i:j] > kx_tgt + IDLE_APPROACH_KEY_CLEAR_M)
+                            encroach = oa & (other_occ['hi'][i:j] > kx_tgt - IDLE_APPROACH_KEY_CLEAR_M)
                         else:
-                            encroach = oa & (other_occ['lo'][i:j] < kx_tgt - IDLE_APPROACH_KEY_CLEAR_M)
+                            encroach = oa & (other_occ['lo'][i:j] < kx_tgt + IDLE_APPROACH_KEY_CLEAR_M)
                         if np.any(encroach):
                             ks = np.flatnonzero(encroach)
                             t_clear = float(times[i + int(ks[-1])]) + dt
@@ -615,6 +615,7 @@ def _plan_air_trajectories(
                             t_gs = max(t_gs_nom, min(t_clear, t_gb - IDLE_APPROACH_MIN_S))
                             t_pre_glide = max(0.0, t_gb - t_gs)
                 t_relax_in = max(0.15, min(0.45, 0.30 * true_gap))
+                t_relax_out = max(0.18, min(0.45, 0.30 * true_gap))
                 for k in range(i, j):
                     tm = float(times[k])
                     if t_settle > 0.0 and tm < t_gap_a + t_settle:
@@ -633,6 +634,9 @@ def _plan_air_trajectories(
                             leap_mask[k] = 1.0
                             leap_u[k] = max(0.0, min(1.0, u_arr))
                             leap_dx[k] = dx_tot
+                    s_rel_out = 0.0
+                    if tm > t_gap_b - t_relax_out:
+                        s_rel_out = float(_quintic(max(0.0, min(1.0, (tm - (t_gap_b - t_relax_out)) / t_relax_out))))
                     if (t_settle > 0.0 and tm < t_gap_a + t_settle + 0.25) or (t_pre_glide > 0.0 and tm > t_gap_b - t_pre_glide - 0.15):
                         rest_moving[k] = True
                     wx_fill[k] = x_cur
@@ -640,8 +644,8 @@ def _plan_air_trajectories(
                     wz_base[k] = wz_play_nom
                     pit_base[k] = pit_play_nom
                     # Rest-length stratified visual idle: lift the parked wrist a few cm and relax the hand
-                    # shape during the long pause, fading out smoothly as the pre-arrival glide begins.
-                    w_rel = float(_quintic(max(0.0, min(1.0, (tm - t_gap_a) / t_relax_in)))) * (1.0 - s_arr)
+                    # shape during the long pause, fading out smoothly even for in-place pauses.
+                    w_rel = float(_quintic(max(0.0, min(1.0, (tm - t_gap_a) / t_relax_in)))) * (1.0 - max(s_arr, s_rel_out))
                     idle_rest_long_w[k] = w_rel
                     if w_rel > 0.0:
                         air_dz[k] = max(air_dz[k], IDLE_LONG_PAUSE_LIFT_M * w_rel)
@@ -1144,6 +1148,7 @@ def _build_hand_schedule(geom, cleaned, times, lap_pose6, lap_f, long_rest_s=LON
     expr = _apply_expression_overlay(
         cleaned, clusters, times, dt, hz, side, hand_key, ct, air,
         hover_weights, hover_heights, lap_pose6, lap_f, quick_reaches, musical_intent, mi_prof,
+        wsign=geom.rig.web_sign(geom.hand),
     )
     # Short-gap idle setback: stiffen wrist-X preference tracking only inside the setback window
     # (window is zero at both active endpoints), so the solver follows the lateral yield in time.

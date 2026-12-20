@@ -127,7 +127,7 @@ The output folder holds:
 | `PIANOMOTION_BENCH` / `PIANOMOTION_BENCH_LEGS` | override bench seat object name (default `bench_seat`) and comma-separated leg names |
 | `PIANOMOTION_DAMPER` / `PIANOMOTION_FLOOR` / `PIANOMOTION_KEYBED` | override sustain pedal object name, floor object name (default `floor`) and keybed clearance object name (default `piano_part_000`) |
 | `PIANOMOTION_PEDAL_DEPTH` | override sustain pedal travel depth in metres (default target `0.020`, adaptively capped by pedal-to-floor clearance) |
-| `PIANOMOTION_BODY_STILL` | scale upper-body lean and bench slide (`0`..`1`, default `1` restrained; `0` restores full travel) |
+| `PIANOMOTION_BODY_STYLE` / `PIANOMOTION_WAIST_FIRST` / `PIANOMOTION_CALM_STILL` | torso phrasing preset (`soloist` default / `expressive` / `calm`), waist-first lean (default `1`), and restrained still mode (default `0`, set `1` to further damp sway) |
 | `PIANOMOTION_LAP_CONTACT` / `PIANOMOTION_LAP_SLIDE_FOLLOW` | toggle automatic thigh-surface lap rest fitting (default `1`) and resting-hand bench-slide follow ratio (default `0.91`) |
 
 By default the process count is every thread of the big cores of the CPU: on Intel hybrid (P-cores / E-cores) and Arm big.LITTLE only the performance cores, on a CPU with one kind of core every thread. The processes are pinned to those cores (Windows and Linux read the core types from the system; macOS only takes the number of performance cores, without pinning).

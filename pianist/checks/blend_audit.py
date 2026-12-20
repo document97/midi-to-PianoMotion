@@ -26,12 +26,15 @@ fps = bpy.context.scene.render.fps / bpy.context.scene.render.fps_base
 frames = 1 + t * fps
 def curves(ob):
     ad = ob.animation_data
-    if not ad or not ad.action: return []
+    if not ad or not ad.action:
+        return []
+    slot = getattr(ad, 'action_slot', None)
     out = []
     for layer in ad.action.layers:
         for strip in layer.strips:
             for bag in strip.channelbags:
-                out += list(bag.fcurves)
+                if slot is None or getattr(bag, 'slot', None) == slot:
+                    out += list(bag.fcurves)
     return out
 key_re = re.compile(r'^key_(2[1-9]|[3-9]\d|10[0-8])$')
 stale, mismatch = [], []

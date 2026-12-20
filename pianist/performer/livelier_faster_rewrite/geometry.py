@@ -138,14 +138,12 @@ class V2HandGeometry:
         arm_inv = np.linalg.inv(arm_w)
         W = (arm_inv @ pm).astype(FLOAT)
         W_flat = (arm_inv @ pm_flat).astype(FLOAT)
+        zero_vals = {dd: np.zeros(4, dtype=FLOAT) for dd in DIGITS}
         for d in DIGITS:
             f = self.rig.fingers[self.hand][d]
             lms = f.local_matrices(np.zeros(4, dtype=FLOAT))
-            mats = dict(self.rig.neutral_bones)
-            mats_flat = dict(self.rig.neutral_bones)
-            for name, m in zip(f.names, lms):
-                mats[name] = W @ m
-                mats_flat[name] = W_flat @ m
+            mats = self.rig.bone_matrices(self.hand, W, zero_vals, f.pad.bones, thumb_twist=0.0)
+            mats_flat = self.rig.bone_matrices(self.hand, W_flat, zero_vals, f.clearance.bones, thumb_twist=0.0)
             pts = f.pad.points(mats, arm_w)
             self.pad_width[d] = float(pts[:, 0].max() - pts[:, 0].min())
             # Measure true distal-phalanx X-width on a level (pitch=0) straight hand along the
@@ -265,12 +263,10 @@ class V2HandGeometry:
         """World coordinates (N_pad, 3) of ``digit``'s pad vertices (including coupled thumb CMC twist)."""
         f = self.rig.fingers[self.hand][digit]
         tw = finger_twist_deg(digit, float(values4[0])) if use_thumb_twist else 0.0
-        lms = f.local_matrices(np.asarray(values4, dtype=FLOAT), twist_extra=tw)
         arm_w = self.rig.arm_world
         W = (np.linalg.inv(arm_w) @ palm_m).astype(FLOAT)
-        mats = dict(self.rig.neutral_bones)
-        for name, m in zip(f.names, lms):
-            mats[name] = W @ m
+        vals_map = {d: (np.asarray(values4, dtype=FLOAT) if d == digit else np.zeros(4, dtype=FLOAT)) for d in DIGITS}
+        mats = self.rig.bone_matrices(self.hand, W, vals_map, f.pad.bones, thumb_twist=(tw if digit == 1 else 0.0))
         return f.pad.points(mats, arm_w)
 
     def smooth_pad_contact(self, digit, values4, palm_m, tau=PAD_SMOOTH_TAU, use_thumb_twist=True):

@@ -22,7 +22,8 @@ class DamperClock:
             if message['type'] != 'control_change':
                 continue
             channel, control = message['channel'], message['control']
-            if control in (66, 120, 121, 123):
+            val = int(message.get('value', 0))
+            if (control == 66 and val >= 64) or (control in (120, 121, 123) and val > 0):
                 self.unsupported.append(dict(channel=channel, control=control,
                     seconds=event['seconds'], event_index=index))
             if control != 64:
@@ -85,7 +86,10 @@ def infer_pedal(timeline):
     the events to ``timeline`` (marked ``inferred``) and returns how many; none when the MIDI has a pedal of its own."""
     if any(e['message']['type'] == 'control_change' and e['message']['control'] == 64 for e in timeline['events']):
         return 0
-    notes = sorted(timeline['notes'], key=lambda n: (n['start_tick'], n['pitch']))
+    notes = sorted(
+        [n for n in timeline['notes'] if n.get('end') is not None and n.get('end_tick') is not None],
+        key=lambda n: (n['start_tick'], n['pitch']),
+    )
     if not notes:
         return 0
     quarter = int(timeline['ticks_per_quarter'])
@@ -106,12 +110,15 @@ def infer_pedal(timeline):
                 events.append((n['start_tick'], n['start'] - 1e-6, dict(type='control_change', control=64, value=0, channel=c)))
             events.append((n['start_tick'], n['start'] + PEDAL_CATCH_SECONDS, dict(type='control_change', control=64, value=127, channel=c)))
     end = max(n['end_tick'] for n in notes)
-    end_seconds = max(n['end'] for n in notes)
+    end_seconds = max(
+        max(n['end'] for n in notes),
+        max((n['start'] + PEDAL_CATCH_SECONDS + 1e-3 for n in changes), default=0.0),
+    )
     events += [(end, end_seconds, dict(type='control_change', control=64, value=0, channel=c)) for c in channels]
     order = 1 + max((e['order'] for e in timeline['events']), default=0)
     for k, (tick, seconds, message) in enumerate(events):
         timeline['events'].append(dict(tick=tick, track=track, order=order + k, message=dict(message, time=0),
                                        seconds=seconds, inferred=True))
-    timeline['events'].sort(key=lambda e: (e['seconds'], e['order']))
+    timeline['events'].sort(key=lambda e: (e['seconds'], e['track'], e['order']))
     timeline['diagnostics'].append(dict(kind='pedal_inferred', changes=len(changes), events=len(events)))
     return len(events)

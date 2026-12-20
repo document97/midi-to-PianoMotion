@@ -27,7 +27,8 @@ def _merged(rows, gap=0.):
     row is extra only when all of it is."""
     out = []
     for begin, end, extra in sorted(tuple(r) for r in rows):
-        if out and begin <= out[-1][1] + (gap if extra and out[-1][2] else 0.):
+        use_gap = extra and out and out[-1][2]
+        if out and ((begin <= out[-1][1] + gap) if use_gap else (begin < out[-1][1])):
             out[-1] = [out[-1][0], max(out[-1][1], end), out[-1][2] and extra]
         else:
             out.append([begin, end, extra])
@@ -53,6 +54,8 @@ def damper_depth(intervals, times):
     times = np.asarray(times, float)
     depth = np.zeros(len(times))
     for begin, end in intervals:
+        if end <= begin:
+            continue
         down = _stroke((times - begin) / STROKE_SECONDS + .5)
         up = _stroke((end - times) / STROKE_SECONDS + .5) if np.isfinite(end) else 1.
         depth = np.maximum(depth, np.minimum(down, up))

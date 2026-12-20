@@ -55,9 +55,10 @@ from ..motion import (
 )
 from ..nb_pool import get_outer_pool
 from ..pedal import damper_depth, damper_intervals, pedal_union
-from ..pose import RELAXED, hand_solvers
+from ..pose import RELAXED
 from ..posture import natural_orientation
 from ..reach_flick import detect_quick_reaches, torso_flick_events
+from ..regions import performer_solvers
 from ..torso import LEAN_GAIN, LEAN_NEAR, Torso, reach_window
 
 from .geometry import V2HandGeometry
@@ -162,7 +163,7 @@ def run_v2(args, rig_override=None):
     inputs = {k: str(inputs_dir / f'{k}.json') for k in PIECE_FILES}
     inputs['rig_path'] = str(RIG)
     rig = Rig(RIG)
-    solvers = hand_solvers(rig)
+    solvers = performer_solvers(rig)
     geoms = {h: V2HandGeometry(rig, h) for h in 'LR'}
     sp_l = float(geoms['L'].max_pair_span[0, 4]) * 1000.0
     sp_r = float(geoms['R'].max_pair_span[0, 4]) * 1000.0
@@ -178,7 +179,9 @@ def run_v2(args, rig_override=None):
 
     # Stage 1: Load raw piece + pair table + fingering search (or --plan-cache)
     t0 = time.perf_counter()
-    table, _, strain, envelopes, _ = load_or_compute_v2(RIG)
+    table, _, strain, envelopes, radii = load_or_compute_v2(RIG)
+    inputs['envelopes_data'] = envelopes
+    inputs['radii_data'] = radii
     raw = load_raw(inputs)
     piece_dur = float(raw['timeline']['duration'])
     first_all = min(float(n['start']) for n in raw['timeline']['notes'])
@@ -238,7 +241,7 @@ def run_v2(args, rig_override=None):
     # Determine exact output window [out_t0, out_t1] vs buffered solve window [solve_t0, solve_t1]
     has_intro = (slice_start is None or float(slice_start) <= 1e-6)
     has_outro = (slice_end is None or float(slice_end) >= piece_dur - 1e-3)
-    music_end_all = max([n.release for n in notes_all.values()] + [0.0])
+    music_end_all = max([max(float(n.release), float(n.score_end or n.release)) for n in notes_all.values()] + [0.0])
 
     if has_intro:
         intro = max(0.0, INTRO_SECONDS - first_all)
@@ -381,7 +384,7 @@ def run_v2(args, rig_override=None):
         out_skels = {'L': None, 'R': None}
         if not (has_intro or has_outro):
             return out_skels
-        ends = {h: max((n.release for n in hand_notes[h].values()), default=None) for h in 'LR'}
+        ends = {h: max((float(n['release']) for n in cleaned[h]), default=None) for h in 'LR'}
         live = [h for h in 'LR' if ends[h] is not None]
         outro_starts, outro_variants = {}, {}
         if live and has_outro:
@@ -430,7 +433,7 @@ def run_v2(args, rig_override=None):
                 lap_pitch[h], lap_f_dict[h], rig, _build_intro_pitch,
                 q_end_dict=q_end_d, bed_front_y=bed_front_y, white_top_z=float(geoms[h].white_top_z),
                 times_solve60=times_solve60, w6_solve60=res_dict[h]['W60'], q_solve60=res_dict[h]['Q60'],
-                geom=geoms[h], shoulder_at=shoulder_at,
+                geom=geoms[h], shoulder_at=shoulder_at, t_last=ends[h],
             )
         return out_skels
 
@@ -783,7 +786,7 @@ def run_v2(args, rig_override=None):
         diagnostics = {k: frames[k] for k in frames if k.endswith(
             ('_finger_gap', '_riding', '_finger_overlap', '_raised', '_pointing', 'hands_gap', 'forearms_gap')
         )}
-        np.savez(out / 'diagnostics.npz', times=frames['times'], **diagnostics)
+        np.savez(out / 'diagnostics.npz', times=(times_out - out_t0).astype(FLOAT), **diagnostics)
     brushed = brushed_keys(frames, FRAME_RATE) if not no_checks else {}
     crossed = crossings(frames, FRAME_RATE) if not no_checks else {}
     ride_swing = riding_sideways(frames) if not no_checks else {}
@@ -797,6 +800,8 @@ def run_v2(args, rig_override=None):
         n for n in raw['timeline']['notes']
         if (has_intro or float(n['end']) >= out_t0 - 1e-6) and (has_outro or float(n['start']) <= out_t1 + 1e-6)
     ]
+    source_ids = {n['id'] for n in source}
+    played_in_slice = played & source_ids
     sounding = {nm.id: (nm.release if nm.sound_release is None else nm.sound_release) for nm in notes.values()}
     final_rows = [
         dict(r, physical_release=sounding[r['id']], key_release=notes[r['id']].release)
@@ -845,9 +850,9 @@ def run_v2(args, rig_override=None):
         hand_engine='coupled_spacetime',
         slice=dict(start_s=None if has_intro else out_t0, end_s=None if has_outro else out_t1, origin_s=out_t0),
         listening=dict(
-            source_notes=len(source), played=len(played), omitted=max(0, len(source) - len(played)),
-            omitted_ratio=max(0.0, 1.0 - len(played) / max(len(source), 1)),
-            registers=register_report(source, played),
+            source_notes=len(source), played=len(played_in_slice), omitted=max(0, len(source) - len(played_in_slice)),
+            omitted_ratio=max(0.0, 1.0 - len(played_in_slice) / max(len(source), 1)),
+            registers=register_report(source, played_in_slice),
             audibly_shortened_notes=len(shortened), band_deficit_db=fidelity,
             plan_validation_problems=len(problems), score_hands=score_hands(source, final_rows),
         ),
@@ -856,7 +861,7 @@ def run_v2(args, rig_override=None):
             knots_count={h: int(p2_res[h]['knots_count']) for h in 'LR'},
             brushed_keys=brushed,
             smoothness=smoothness(frames, FRAME_RATE),
-            finger_sideways_at_press=sideways(frames, notes, FRAME_RATE) if not no_checks else {},
+            finger_sideways_at_press=sideways(frames, notes, FRAME_RATE, times_ref=times_out) if not no_checks else {},
             finger_crossings=crossed,
             riding_sideways=ride_swing,
             finger_bodies=bodies,
@@ -900,7 +905,7 @@ def run_v2(args, rig_override=None):
     )
     plan = dict(
         schema='performer-plan', hand_engine='coupled_spacetime',
-        notes=rows, omitted_ids=sorted(n['id'] for n in source if n['id'] not in played),
+        notes=final_rows, omitted_ids=sorted(n['id'] for n in source if n['id'] not in played_in_slice),
         validation_problems=problems, anchors=[],
     )
     (out / 'plan.json').write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding='utf-8')

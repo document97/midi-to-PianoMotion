@@ -127,7 +127,7 @@ blender -b ../output/your_piece/performer.blend --python checks/blend_audit.py -
 | `PIANOMOTION_BENCH` / `PIANOMOTION_BENCH_LEGS` | 覆盖琴凳面对象名（默认 `bench_seat`）与凳腿对象名列表（逗号分隔） |
 | `PIANOMOTION_DAMPER` / `PIANOMOTION_FLOOR` / `PIANOMOTION_KEYBED` | 覆盖钢琴延音踏板对象名、地板对象名（默认 `floor`）与琴键底板对象名（默认 `piano_part_000`） |
 | `PIANOMOTION_PEDAL_DEPTH` | 覆盖延音踏板下压行程（米）；默认目标 `0.020`（20 mm）并按踏板底面离地余量自适应限幅 |
-| `PIANOMOTION_BODY_STILL` | 控制演奏时上身倾侧与挪凳幅度（`0`～`1`，默认 `1` 偏克制，`0` 恢复全幅摆动） |
+| `PIANOMOTION_BODY_STYLE` / `PIANOMOTION_WAIST_FIRST` / `PIANOMOTION_CALM_STILL` | 躯干风格预设（`soloist` 默认 / `expressive` / `calm`）、腰部优先倾侧（默认 `1`）与克制静止模式（默认 `0`，设 `1` 进一步收窄摆幅） |
 | `PIANOMOTION_LAP_CONTACT` / `PIANOMOTION_LAP_SLIDE_FOLLOW` | 开关曲首曲尾自动贴腿拟合（默认 `1`）及静置手跟随挪凳比例（默认 `0.91`） |
 
 进程数默认取 CPU 大核的全部线程：Intel 大小核（P 核 / E 核）和 Arm big.LITTLE 只用性能核，所有核都相同时就用全部线程。进程会绑定到这些核上（Windows、Linux 读系统的核类型信息；macOS 只取性能核数量，不绑定）。
