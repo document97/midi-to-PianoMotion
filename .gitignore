@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+# per-character data: made from your own character, never committed
+pianist/hand_calibration.json
+pianist/performer/rig_cache/
+# generated per-piece MIDI inputs: keep only the instrument tables and builder script
+pianist/inputs/*/
+!pianist/inputs/instrument/
+output/
+*.blend
+*.blend1
+# preview-audio tools (FluidSynth, Fazioli SF2): downloaded, never committed
+tools/

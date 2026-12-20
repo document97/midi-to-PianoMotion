@@ -1,0 +1,78 @@
+{
+  "schema": "pad-rom-envelopes",
+  "envelopes": {
+    "L": {
+      "1": {
+        "low_x": -0.05663681775331497,
+        "high_x": 0.11126458644866943,
+        "sampled_low_x": -0.05663681775331497,
+        "sampled_high_x": 0.11126458644866943
+      },
+      "2": {
+        "low_x": -0.06849265843629837,
+        "high_x": 0.1098547950387001,
+        "sampled_low_x": -0.06849265843629837,
+        "sampled_high_x": 0.1098547950387001
+      },
+      "3": {
+        "low_x": -0.09262057393789291,
+        "high_x": 0.10219628363847733,
+        "sampled_low_x": -0.09262057393789291,
+        "sampled_high_x": 0.10219628363847733
+      },
+      "4": {
+        "low_x": -0.10408485680818558,
+        "high_x": 0.08393209427595139,
+        "sampled_low_x": -0.10408485680818558,
+        "sampled_high_x": 0.08393209427595139
+      },
+      "5": {
+        "low_x": -0.10651566833257675,
+        "high_x": 0.05574735626578331,
+        "sampled_low_x": -0.10651566833257675,
+        "sampled_high_x": 0.05574735626578331
+      }
+    },
+    "R": {
+      "1": {
+        "low_x": -0.11129603534936905,
+        "high_x": 0.05666579306125641,
+        "sampled_low_x": -0.11129603534936905,
+        "sampled_high_x": 0.05666579306125641
+      },
+      "2": {
+        "low_x": -0.10989302396774292,
+        "high_x": 0.0684814453125,
+        "sampled_low_x": -0.10989302396774292,
+        "sampled_high_x": 0.0684814453125
+      },
+      "3": {
+        "low_x": -0.10222533345222473,
+        "high_x": 0.09259538352489471,
+        "sampled_low_x": -0.10222533345222473,
+        "sampled_high_x": 0.09259538352489471
+      },
+      "4": {
+        "low_x": -0.08394794911146164,
+        "high_x": 0.10405038297176361,
+        "sampled_low_x": -0.08394794911146164,
+        "sampled_high_x": 0.10405038297176361
+      },
+      "5": {
+        "low_x": -0.055747538805007935,
+        "high_x": 0.10647819936275482,
+        "sampled_low_x": -0.055747538805007935,
+        "sampled_high_x": 0.10647819936275482
+      }
+    }
+  },
+  "interpretation": "Pad contact point x minus wrist x over the rig finger bounds, palm yaw over [-25.0, 25.0] deg and roll over [-20.0, 20.0] deg: grid extremes refined by bounded optimisation (sampled_* are the grid values).",
+  "rig": "rig.json",
+  "rig_sha256": "bfeaf3ed0e1df5341f3ddb0ade3794edd38b87458cabc237ee9d5fb72ef4a614",
+  "tool_sha256": "86bd1813dff24b9d2581f9856b017147f5620f65adbeeacef401fa0ca894fb32",
+  "grid": {
+    "value_steps": 9,
+    "yaw_steps": 5,
+    "roll_steps": 3
+  }
+}
