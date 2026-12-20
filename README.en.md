@@ -6,12 +6,12 @@ An unofficial open-source recreation of the piano performance feature of **BSide
 
 Give it a MIDI file and a 3D character plays it on a piano in Blender:
 
-1. **Planning**: decides which hand and which finger plays each note, when each finger lets go of its key, and which notes have to be left out because the hand cannot reach them. Both single-track and hand-split MIDI files are supported: defaults to `soft` hand-split (prefers score hand tracks while allowing hand crossing / re-split when better), with `auto` and `score` modes also available. It enforces rig-calibrated 14-DOF pair-reach/strain tables, finger-web limits, and two-round chord-shape replanning.
+1. **Planning**: decides which hand and which finger plays each note, when each finger lets go of its key, and which notes have to be left out because the hand cannot reach them. Both single-track and hand-split MIDI files are supported: defaults to `soft` hand-split (prefers score hand tracks while allowing hand crossing / re-split when better), with `auto` and `score` modes also available. The default v2 engine plans in a single pass using rig-calibrated 14-DOF pair-reach/strain tables and 6-DOF envelopes (multi-round chord-shape replanning remains in v1).
 2. **Motion**: powered by the 3rd-generation **`livelier_faster_rewrite` coupled 26-DOF spacetime solver** (jointly optimizing 6-DOF wrist + 20-DOF fingers at 60 Hz in a banded Cholesky LM system), animating the arms, wrists, fingers, waist-first upper body, anticipatory eye-head-hand gaze, right foot sustain pedal, and every key into a `.blend` with synced preview audio.
 
 This is a pure-Python + Numba algorithmic solver (no training data, no neural network). Everything runs on the CPU in `float64`, compiled to machine code via `numba` (`@njit(nogil=True)` scheduled by a zero-OpenMP dual-layer thread pool). On an 8-core / 16-thread CPU, a ~244-second, ~3,000-note dense piece solves in about **1.5–2.5 minutes** end-to-end (a major speedup and quality leap over v2).
 
-> **Branches:** The latest release lives on **`livelier-faster-rewrite`** (v3 coupled 26-DOF spacetime engine `livelier_faster_rewrite`: joint wrist-finger optimization, multi-regime hand shapes & `MusicalIntent` phrasing dynamics, 3-axis damped soft wrist, black-key idle-hover clearance & thumb-index anti-crowding, waist-first torso & anti-head-shaking eye-head-hand anticipation, `L_over_R` hand crossing, slice caching, and 63 unit tests; technical details in [`pianist/performer/livelier_faster_rewrite/README.md`](pianist/performer/livelier_faster_rewrite/README.md)). Previous generations remain preserved on `fp32-numba` (v2) and `fp64` (v1).
+> **Branches:** The latest release lives on **`livelier-faster-rewrite`** (v3 coupled 26-DOF spacetime engine `livelier_faster_rewrite`: joint wrist-finger optimization, multi-regime hand shapes & `MusicalIntent` phrasing dynamics, 3-axis damped soft wrist, black-key idle-hover clearance & thumb-index anti-crowding, waist-first torso & anti-head-shaking eye-head-hand anticipation, `L_over_R` hand crossing, slice caching, and 78 unit tests; technical details in [`pianist/performer/livelier_faster_rewrite/README.md`](pianist/performer/livelier_faster_rewrite/README.md)). Previous generations remain preserved on `fp32-numba` (v2) and `fp64` (v1).
 >
 > **Demo video (v2 algorithm / `fp32-numba` branch):** https://www.bilibili.com/video/BV1pr1jzEEHk/
 >
@@ -29,7 +29,7 @@ So this project exists. I want to recreate that feature as faithfully as I can.
 
 - **Notes out of reach are left out, not forced.** Which keys one hand can hold together and how wide neighbouring finger webs can open are measured on the character's own hand; keys at the far ends of the keyboard that stay out of reach after the upper body has leaned and slid along the bench are left out too. The top and bottom voices and the louder, longer notes are kept first. Well-proportioned arrangements achieve 0 or minimal omitted notes; extreme dense arrangements on petite hands omit notes by priority (a 3,135-note stress test omits ~4.7% on a petite-hand rig).
 - **Natural playing posture & full-pipeline physical collision avoidance.** The 60 Hz 26-DOF coupled solver jointly optimizes wrist and fingers: a naturally lowered wrist bridge with a gentle forearm-to-dorsum extension angle, asymmetric 3-axis 2nd-order damped wrist dynamics (yielding softly on keystroke impact while keeping lift-offs and phrase ends restrained without swan-neck snap), and subtle flowing-passage micro-pulses; 8 playing/idle hand-shape regimes plus staged short/long rest poses; 1 mm key heightfield, 12 mm black-key idle-hover clearance, thumb-index (`1–2`) anti-crowding guards, Coulomb static friction, and 3D intra/bimanual capsule clearance; waist-first torso sway (`torso.py`), 3D sliced trunk-hull elbow clearance (`elbows.py`), 3.3–3.5 s single-peak intro/outro arcs with gravity-finger lap fitting (`lap_contact.py`, `gravity_fingers.py`), and anticipatory **eye → head → hand** gaze tracking with ostinato anti-head-shaking plus normal and phrase-end slow blinks (`eyes.py`).
-- **Left-over-right (`L_over_R`) hand crossing supported.** Enabled by default (`--no-crossing` to disable), combining planner crossing assignments, a `+36 mm` C2 crossing lift arc, 3D bimanual capsule clearance, and subtle thoracic twist. Reverse right-over-left (`R_over_L`) crossing is not separately implemented.
+- **Left-over-right (`L_over_R`) hand crossing supported.** Enabled by default (`--no-crossing` to disable), combining planner crossing assignments, a smooth crossing lift arc, 3D bimanual capsule clearance, and subtle thoracic twist. Reverse right-over-left (`R_over_L`) crossing is not separately implemented.
 - **Expressive performance motion without facial emotions or cloth rendering.** `MusicalIntent` analyzes MIDI dynamics, density, chord ratio, and phrasing to drive hand-shape shifts, climax amplitude, breathing, and slow blinks, though there is no facial emotion system. Physical collisions keep arms/elbows clear of the trunk, fingers clear of keys/neighbours, and resting hands clear of the thighs; clothing/hair physics and video rendering are left to your Blender setup.
 - **Multi-character adaptation supported.** Full environment-variable overrides are exposed for custom rigs, hand calibration, reach tables, body/hand scaling, seating, and Blender scene object names (no source edits required; see below). Primarily tested on Windows.
 
@@ -44,9 +44,9 @@ Only the algorithm. The character, piano and scene models used during developmen
 | `pianist/midi_input/` | MIDI clock, sustain pedal (CC64; a MIDI without any gets a pedal that follows its bass notes while preserving source pedal changes), hold requirements |
 | `pianist/performer/` | Core motion pipeline: `pipeline.py` is the solve entry point, `blender_main.py` writes into Blender; defaults to **`livelier_faster_rewrite/`** (v3 26-DOF coupled spacetime engine: `coupled26`, `schedule`, `expression`, `biomechanics`, `intro_outro`, etc.) while keeping v1 (`pose.py`, `motion.py`, `fast_settle.py`); shared modules include `nb_pool.py` (zero-OpenMP dual-layer thread pool), `torso.py` / `torso_fast.py` (waist-first torso & shoulder protraction), `elbows.py` / `elbows_fast.py` (3D trunk-hull collision & elbow smoothing), `lap_contact.py` / `gravity_fingers.py` (thigh-surface lap fitting & gravity intro/outro), `eyes.py` (anticipatory eye-head-hand gaze & blinks), and `staging.py` (bench, feet & pedal rigging) |
 | `pianist/lib/` | Blender-side arm, thumb and body drivers, key geometry and curve writing |
-| `pianist/checks/` | `blend_audit.py`: checks a written `.blend`: whether every key and the pedal animation match the solve, whether stale animation is left over, whether the playback settings are right (runs inside Blender) |
+| `pianist/checks/` | `blend_audit.py` (runs inside Blender to verify `.blend` keys, pedal, stale curves & playback settings) and `motion_quality_audit.py` (offline quality audit on `motion.npz` / `diagnostics.npz`) |
 | `pianist/inputs/` | `build_piece.py` (turns a MIDI file into planner inputs), the keyboard layout and the finger reach tables |
-| `pianist/tests/` | 63 automated unit tests (biomechanics, analytic vs finite-difference gradients, `MusicalIntent` & hand shapes, clean V1/Blender imports, and regression guards) |
+| `pianist/tests/` | 78 automated unit tests (biomechanics, 26-DOF analytic vs finite-difference gradients, `MusicalIntent` & hand shapes, MIDI/pedal/edge-case regressions, and clean V1/Blender imports) |
 
 ## Requirements
 
@@ -73,8 +73,8 @@ Then run:
 cd pianist
 # 1. export the skeleton, skin points, keyboard, fingerprinted trunk hull (<rig>.trunk.json), lap poses & eye rig
 blender -b your_scene.blend --python performer/rig_export.py -- --output performer/rig_cache/rig.json
-# 2. sample the finger ranges the planner uses from that skeleton (set PIANOMOTION_ENVELOPES_OUT for a custom path)
-python -m performer.hand_ranges
+# 2. (optional; automatically sampled & cached by rig_sha256 on first solve) pre-sample finger ranges
+# python -m performer.hand_ranges
 # 3. make the planner inputs of a piece from MIDI (use --right/--left for explicit hand tracks)
 python inputs/build_piece.py path/to/your_piece.mid your_piece
 # 4. planning + motion + writing into Blender
@@ -110,7 +110,7 @@ The output folder holds:
 | `--right T --left T` | `inputs/build_piece.py` | specify MIDI track indices for right/left hand (otherwise only tracks named `Right hand`/`Left hand` are split; unassigned notes are split by the planner) |
 | `--trunk-only` | `performer/rig_export.py` | re-export only the trunk collision hull `<rig>.trunk.json` |
 | `--beam N` | `performer/pipeline.py` | beam search width (default `48`) |
-| `inputs/<piece>/motion.json` | per-piece config | how high the hands lift in this piece, as a factor, e.g. `{"lift": 0.8}` |
+| `inputs/<piece>/motion.json` | per-piece config (`--hand-engine v1` only) | legacy v1 lift-height multiplier, e.g. `{"lift": 0.8}` |
 
 ### Environment variables (adaptation & overrides)
 
@@ -127,12 +127,12 @@ The output folder holds:
 | `PIANOMOTION_BENCH` / `PIANOMOTION_BENCH_LEGS` | override bench seat object name (default `bench_seat`) and comma-separated leg names |
 | `PIANOMOTION_DAMPER` / `PIANOMOTION_FLOOR` / `PIANOMOTION_KEYBED` | override sustain pedal object name, floor object name (default `floor`) and keybed clearance object name (default `piano_part_000`) |
 | `PIANOMOTION_PEDAL_DEPTH` | override sustain pedal travel depth in metres (default target `0.020`, adaptively capped by pedal-to-floor clearance) |
-| `PIANOMOTION_BODY_STILL` | scale upper-body lean and bench slide (`0`..`1`, default `1` restrained; `0` restores full travel) |
+| `PIANOMOTION_BODY_STYLE` / `PIANOMOTION_WAIST_FIRST` / `PIANOMOTION_CALM_STILL` | torso phrasing preset (`soloist` default / `expressive` / `calm`), waist-first lean (default `1`), and restrained still mode (default `0`, set `1` to further damp sway) |
 | `PIANOMOTION_LAP_CONTACT` / `PIANOMOTION_LAP_SLIDE_FOLLOW` | toggle automatic thigh-surface lap rest fitting (default `1`) and resting-hand bench-slide follow ratio (default `0.91`) |
 
 By default the process count is every thread of the big cores of the CPU: on Intel hybrid (P-cores / E-cores) and Arm big.LITTLE only the performance cores, on a CPU with one kind of core every thread. The processes are pinned to those cores (Windows and Linux read the core types from the system; macOS only takes the number of performance cores, without pinning).
 
-The first run computes the finger pair table for the skeleton (which two fingers can hold which two keys together, `performer/reach_table.py`): about 20–30 seconds on 16 processes, cached beside the rig or in `performer/rig_cache/` until the skeleton or solver code fingerprint changes.
+The first run computes the finger pair-reach/strain table for the skeleton (default v2 runs in-process via `livelier_faster_rewrite/reach_v2.py`; legacy v1 uses `performer/reach_table.py`): about 20–30 seconds, cached beside the rig or in `performer/rig_cache/` by `rig_sha256` and source-code fingerprint.
 
 ## Problems encountered during development
 

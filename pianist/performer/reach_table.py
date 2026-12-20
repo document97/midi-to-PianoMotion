@@ -108,7 +108,7 @@ def fingerprint(rig_path):
     from .anchors import KEY_TRAVEL        # the pairs are solved with the keys fully down
     parts.append(np.array([KEY_TRAVEL]))
     code = hashlib.sha256()
-    for name in ('kinematics.py', 'pose.py', 'reach_table.py', 'fast_settle.py'):
+    for name in ('kinematics.py', 'pose.py', 'reach_table.py', 'fast_settle.py', 'arm.py', 'coherence.py'):
         code.update((Path(__file__).parent / name).read_bytes())
     return np.concatenate(parts), code.hexdigest()[:16]
 

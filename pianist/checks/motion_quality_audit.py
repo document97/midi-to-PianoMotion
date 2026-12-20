@@ -247,11 +247,18 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
 
     times = m['times'].astype(np.float64)
     dt = float(times[1] - times[0]) if len(times) > 1 else (1.0 / 60.0)
-    intro_s = float(rep.get('intro_seconds', 5.0))
+    origin_s = float(m['slice_origin_s']) if 'slice_origin_s' in m.files else -float(rep.get('intro_seconds', 5.0))
+    intro_s = -origin_s
     kd = m['key_depth'].astype(np.float64)
     kp = [int(p) for p in m['key_pitches']]
     kp_idx = {p: i for i, p in enumerate(kp)}
     T = len(times)
+    t_win_lo = origin_s - 0.05
+    t_win_hi = origin_s + (float(times[-1]) if T > 0 else 0.0) + 0.05
+    pl['notes'] = [
+        n for n in pl['notes']
+        if float(n.get('physical_release', n.get('end', n['start']))) >= t_win_lo and float(n['start']) <= t_win_hi
+    ]
 
     hands_touch_frames = 0
     if diag is not None and 'hands_gap' in diag.files:

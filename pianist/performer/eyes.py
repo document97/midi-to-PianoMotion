@@ -146,12 +146,16 @@ def _neck_world_transforms(times, torso):
     for i, t in enumerate(times):
         t = float(t)
         cap = torso._cap(t)
-        shift, turn, offset = torso._lean(t, cap, smooth=True)
+        lean_res = torso._lean(t, cap, smooth=True)
+        if len(lean_res) == 4:
+            shift, tilt_rad, turn, offset = lean_res[0], lean_res[1], lean_res[2], lean_res[3]
+        else:
+            shift, tilt_rad, turn, offset = lean_res[0], None, lean_res[1], lean_res[2]
         sway = torso._sway(t)
-        chain = spine_transforms(shift, turn, heads, neck_head, torso.height, offset, sway)
+        chain = spine_transforms(shift, turn, heads, neck_head, torso.height, offset, sway, tilt_rad=tilt_rad)
         transform = chain[-1]
-        lean_only = (spine_transforms(shift, turn, heads, neck_head, torso.height, sway=sway)[-1][:3, :3]
-                     @ np.linalg.inv(spine_transforms(0.0, 0.0, heads, neck_head, torso.height, sway=sway)[-1][:3, :3]))
+        lean_only = (spine_transforms(shift, turn, heads, neck_head, torso.height, sway=sway, tilt_rad=tilt_rad)[-1][:3, :3]
+                     @ np.linalg.inv(spine_transforms(0.0, 0.0, heads, neck_head, torso.height, sway=sway, tilt_rad=0.0 if tilt_rad is not None else None)[-1][:3, :3]))
         steady_r = _half(lean_only, HEAD_STEADY).T
         neck_moved = (transform @ np.r_[neck_head, 1.0])[:3]
         out[i] = _about(neck_moved, steady_r) @ transform
@@ -281,7 +285,26 @@ def _hand_events(notes, rig):
         per[n.hand].append((onset, float(n.release), x, y, z, vel))
     out = {}
     for h in 'LR':
-        evs = sorted(per[h], key=lambda r: r[0])
+        raw_evs = sorted(per[h], key=lambda r: r[0])
+        # Cluster simultaneous chord notes (within 30 ms) so multi-note chords don't break
+        # A->B->A ostinato detection or linearly stack salience past urgent threshold.
+        evs = []
+        for ev in raw_evs:
+            if evs and (ev[0] - evs[-1][0]) <= 0.030:
+                c_on, c_rel, cx, cy, cz, c_vel, cnt = evs[-1]
+                nc = cnt + 1
+                evs[-1] = (
+                    c_on,
+                    max(c_rel, ev[1]),
+                    (cx * cnt + ev[2]) / nc,
+                    (cy * cnt + ev[3]) / nc,
+                    (cz * cnt + ev[4]) / nc,
+                    max(c_vel, ev[5]),
+                    nc,
+                )
+            else:
+                evs.append((ev[0], ev[1], ev[2], ev[3], ev[4], ev[5], 1))
+        evs = [(r[0], r[1], r[2], r[3], r[4], r[5]) for r in evs]
         tagged = []
         prev_x, prev_prev_x = None, None
         prev_onset, prev_end = -1e9, -1e9
@@ -302,10 +325,9 @@ def _hand_events(notes, rig):
                     is_ostinato = True
             is_leap = (prev_x is None) or (gap >= REENTRY_GAP_S) or (jump >= LEAP_DIST_M and not is_ostinato)
             tagged.append((onset, rel, x, y, z, vel, is_leap, jump))
-            if prev_x is None or (onset - prev_onset) > 0.03:
-                prev_prev_x = prev_x
-                prev_x = x
-                prev_onset = onset
+            prev_prev_x = prev_x
+            prev_x = x
+            prev_onset = onset
             prev_end = max(prev_end, rel)
         out[h] = tagged
     return out
@@ -337,7 +359,7 @@ def compute_attention_targets(times, frames, notes, paths, rig):
     first_leave = min(leaves) if leaves else first_note - 1.5
     outros = [getattr(paths[h], 'trip_outro', None) for h in 'LR']
     outros = [float(t) for t in outros if t is not None]
-    outro_start = min(outros) if outros else last_note + 0.4
+    outro_start = max(outros) if outros else last_note + 0.4
     outro_lands = [getattr(paths[h], 'trip_outro_land', None) for h in 'LR']
     outro_lands = [float(t) for t in outro_lands if t is not None]
     outro_land = max(outro_lands) if outro_lands else float(times[-1])

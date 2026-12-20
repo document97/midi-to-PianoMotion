@@ -173,12 +173,19 @@ def fit_lap_poses(arm, skin, rig):
         if ub in arm.data.bones:
             u = arm.data.bones[ub]
             skip_bones.update(b.name for b in [u] + list(u.children_recursive))
-    hip_l = np.array(arm.matrix_world @ arm.pose.bones['左足'].head, float)
-    hip_r = np.array(arm.matrix_world @ arm.pose.bones['右足'].head, float)
-    hip_z_ref = max(hip_l[2], hip_r[2])
-    if '上半身' in arm.data.bones:
-        ub_torso = arm.data.bones['上半身']
-        skip_bones.update(b.name for b in [ub_torso] + list(ub_torso.children_recursive))
+    hip_zs = []
+    for hb in ('左足', '右足'):
+        if hb in arm.pose.bones:
+            hip_zs.append(float((arm.matrix_world @ arm.pose.bones[hb].head).z))
+    if hip_zs:
+        hip_z_ref = max(hip_zs)
+    else:
+        hip_z_ref = max(float(rig.data['hands'][h]['lap'][2]) for h in 'LR')
+    torso_bone_name = (rig.data.get('torso') or {}).get('bone', '上半身')
+    for tb in {torso_bone_name, '上半身'}:
+        if tb in arm.data.bones:
+            ub_torso = arm.data.bones[tb]
+            skip_bones.update(b.name for b in [ub_torso] + list(ub_torso.children_recursive))
     for pb in arm.pose.bones:
         if float((arm.matrix_world @ pb.head).z) > hip_z_ref + 0.14:
             skip_bones.add(pb.name)

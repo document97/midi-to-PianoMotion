@@ -459,7 +459,7 @@ def build_adaptive_bspline(times, wx_fill, dt_calm=0.135, dt_fast=0.065):
     dt = dur / max(T - 1, 1)
 
     wx_macro = _gauss_1d(wx_fill, dt, 0.16)
-    v_macro = np.abs(np.gradient(wx_macro, dt))
+    v_macro = np.abs(np.gradient(wx_macro, dt)) if T >= 2 else np.zeros(T, dtype=np.float64)
     w_jump = max(1, int(round(0.22 / dt)))
     idx = np.arange(T)
     jump_span = np.abs(wx_macro[np.minimum(T - 1, idx + w_jump)] - wx_macro[np.maximum(0, idx - w_jump)])
@@ -468,13 +468,22 @@ def build_adaptive_bspline(times, wx_fill, dt_calm=0.135, dt_fast=0.065):
     rate_t = (1.0 / dt_calm) * (1.0 - alpha) + (1.0 / dt_fast) * alpha
     cum = np.cumsum(rate_t) * dt
     cum -= cum[0]
-    n_int = max(4, int(round(cum[-1])))
-    targets = np.linspace(0.0, cum[-1], n_int + 1)
-    t_inner = np.interp(targets, cum, times - t0)
+    n_int = max(4, int(round(cum[-1]))) if T >= 2 else 4
+    if cum[-1] <= 1e-12 or T < 2:
+        t_inner = np.linspace(0.0, dur, n_int + 1)
+    else:
+        targets = np.linspace(0.0, cum[-1], n_int + 1)
+        t_inner = np.interp(targets, cum, times - t0)
     t_inner[0] = 0.0
     t_inner[-1] = dur
+    min_gap = min(0.035, dur / (2.0 * n_int))
     for k in range(1, len(t_inner) - 1):
-        t_inner[k] = max(t_inner[k], t_inner[k - 1] + 0.035)
+        lo_k = t_inner[k - 1] + min_gap
+        hi_k = dur - (len(t_inner) - 1 - k) * min_gap
+        if t_inner[k] < lo_k:
+            t_inner[k] = lo_k
+        elif t_inner[k] > hi_k:
+            t_inner[k] = hi_k
     knots = np.r_[np.zeros(3), t_inner, np.full(3, dur)]
     K = len(knots) - 4
     grev = np.array([(knots[k + 1] + knots[k + 2] + knots[k + 3]) / 3.0 for k in range(K)], dtype=np.float64)

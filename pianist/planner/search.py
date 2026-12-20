@@ -400,17 +400,20 @@ class Planner:
         def penalty(held):
             return self.shape_penalty.get((hand, playing | {(h.note, h.finger) for h in held}), 0.)
 
-        best = (penalty(kept), kept, [])
+        best_pen = penalty(kept)
+        best = (best_pen, best_pen, kept, [])
         if best[0] <= 0.:
             return kept, [], 0.
         liftable = [h for h in kept if h.earliest <= touch + 1e-9]
         for size in range(1, len(liftable) + 1):
             for gone in combinations(liftable, size):
                 stay = [h for h in kept if h not in gone]
-                cost = penalty(stay) + sum(self._lift_cost(h, self._lift_time(h, touch, 0.)) for h in gone)
-                if cost < best[0] - 1e-9:
-                    best = (cost - sum(self._lift_cost(h, self._lift_time(h, touch, 0.)) for h in gone), stay, list(gone))
-        return best[1], best[2], best[0]
+                p_stay = penalty(stay)
+                l_cost = sum(self._lift_cost(h, self._lift_time(h, touch, 0.)) for h in gone)
+                tot = p_stay + l_cost
+                if tot < best[0] - 1e-9:
+                    best = (tot, p_stay, stay, list(gone))
+        return best[2], best[3], best[1]
 
     def _shape_cost(self, hand, hs, group, kept, incoming):
         w, model = self.w, self.model

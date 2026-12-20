@@ -268,7 +268,7 @@ def reach_window(solver, torso, relaxed):
     wsign = solver.rig.web_sign(solver.hand)
     palm_flick = solver.palm(wrist, -out_side * 32.0, out_side * 8.0)
     v_ext = {d: relaxed[d].copy() for d in relaxed}
-    v_ext[5] = np.array([float(wsign[5]) * 14.0, -6., 12., 8.], dtype=FLOAT)
+    v_ext[5] = np.array([-out_side * float(wsign[5]) * 14.0, -6., 12., 8.], dtype=FLOAT)
     flick_dx = float(np.asarray(solver.pad_world(5, v_ext, palm_flick)).reshape(-1, 3)[:, 0].mean() - wrist[0])
     ends = []
     for side in (-1., 1.):
@@ -338,6 +338,7 @@ class Torso:
                                pre_inverse=self.pre_inverse.astype(float),
                                world=self.world.astype(float))]
         n = data.get('neck')
+        self.has_neck = (n is not None)
         if n is not None:
             self.neck = dict(bone=n['bone'], head=np.array(n['head'], float),
                              pre_inverse=np.linalg.inv(np.array(n['pre'], float)),
@@ -1163,9 +1164,10 @@ class Torso:
             spine_q[b['bone']] = mat3_q((b['pre_inverse'] @ np.linalg.inv(below) @ moved @ b['world']).astype(FLOAT))
             below = moved
         top = chain[-1]
-        steady = self._neck_steady_delta(top, shift, yaw, sway, per_pitch)
-        n = self.neck
-        spine_q[n['bone']] = mat3_q((n['pre_inverse'] @ np.linalg.inv(top) @ steady @ top @ n['world']).astype(FLOAT))
+        if self.has_neck:
+            steady = self._neck_steady_delta(top, shift, yaw, sway, per_pitch)
+            n = self.neck
+            spine_q[n['bone']] = mat3_q((n['pre_inverse'] @ np.linalg.inv(top) @ steady @ top @ n['world']).astype(FLOAT))
         pre, collar = self._shoulders(t, top)
         return spine_q, pre, collar, offset
 
@@ -1330,14 +1332,26 @@ class Torso:
             out_L = np.empty((n, 4, 4) if need_pre else (n, 3), dtype=np.float64)
             out_R = np.empty((n, 4, 4) if need_pre else (n, 3), dtype=np.float64)
             out_T = np.empty((n, 4, 4), dtype=np.float64) if need_trunk else None
-            for i, t in enumerate(ts):
-                cv = None if cap is None else (float(cap) if np.ndim(cap) == 0 else float(cap[i]))
-                mL = self.shoulder_world('L', float(t), cap=cv)
-                mR = self.shoulder_world('R', float(t), cap=cv)
-                out_L[i] = mL if need_pre else mL[:3, 3]
-                out_R[i] = mR if need_pre else mR[:3, 3]
-                if need_trunk:
-                    out_T[i] = self.trunk_world(float(t), cap=cv)
+            saved_y = (self._yield_t, self._yield_v) if yield_override is not None else None
+            saved_sy = (self._slide_yield_t, self._slide_yield_v) if slide_yield_override is not None else None
+            try:
+                if yield_override is not None:
+                    self._yield_t, self._yield_v = yield_override
+                if slide_yield_override is not None:
+                    self._slide_yield_t, self._slide_yield_v = slide_yield_override
+                for i, t in enumerate(ts):
+                    cv = None if cap is None else (float(cap) if np.ndim(cap) == 0 else float(cap[i]))
+                    mL = self.shoulder_world('L', float(t), cap=cv)
+                    mR = self.shoulder_world('R', float(t), cap=cv)
+                    out_L[i] = mL if need_pre else mL[:3, 3]
+                    out_R[i] = mR if need_pre else mR[:3, 3]
+                    if need_trunk:
+                        out_T[i] = self.trunk_world(float(t), cap=cv)
+            finally:
+                if saved_y is not None:
+                    self._yield_t, self._yield_v = saved_y
+                if saved_sy is not None:
+                    self._slide_yield_t, self._slide_yield_v = saved_sy
             return out_L, out_R, out_T
 
         curves, rig_pack = self._pack_for_nb()
@@ -1370,7 +1384,8 @@ class Torso:
         n = len(ts)
         if not _TF.available():
             spine_q = {b['bone']: np.zeros((n, 4), dtype=FLOAT) for b in self.spine}
-            spine_q[self.neck['bone']] = np.zeros((n, 4), dtype=FLOAT)
+            if self.has_neck:
+                spine_q[self.neck['bone']] = np.zeros((n, 4), dtype=FLOAT)
             pre = {'L': np.zeros((n, 4, 4), dtype=FLOAT), 'R': np.zeros((n, 4, 4), dtype=FLOAT)}
             collar = {h: np.zeros((n, 4), dtype=FLOAT) for h in self.shoulders}
             slide = np.zeros((n, 3), dtype=FLOAT)
@@ -1405,7 +1420,8 @@ class Torso:
         _TF._dispatch_chunks(_TF._eval_pose_chunk, n, args_tail, min_parallel=1024)
 
         spine_q = {b['bone']: out_spine_q[:, bi].astype(FLOAT) for bi, b in enumerate(self.spine)}
-        spine_q[self.neck['bone']] = out_neck_q.astype(FLOAT)
+        if self.has_neck:
+            spine_q[self.neck['bone']] = out_neck_q.astype(FLOAT)
         pre = {'L': out_preL.astype(FLOAT), 'R': out_preR.astype(FLOAT)}
         collar = {}
         if rig_pack.sh_L.has_sh:

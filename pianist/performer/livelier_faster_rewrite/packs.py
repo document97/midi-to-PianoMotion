@@ -115,6 +115,7 @@ class BakeHandOut(NamedTuple):
     pen: np.ndarray
     lap_pen: np.ndarray
     brush: np.ndarray
+    f_gap: np.ndarray
     f_overlap: np.ndarray
     pointing: np.ndarray
     raised: np.ndarray
@@ -292,15 +293,15 @@ def pack_heightfield(geom_or_packed, hf=None) -> HeightfieldPack:
         hf_pitch = np.ascontiguousarray(hf.pitch, dtype=np.int32)
         hf_origin = np.ascontiguousarray(hf.origin, dtype=np.float64)
         has_hf = True
-    elif 'hf_top' in pk and pk['hf_top'] is not None:
-        hf_top = pk['hf_top']
-        hf_bottom = pk['hf_bottom']
-        hf_pitch = pk['hf_pitch']
-        hf_origin = pk['hf_origin']
+    elif 'hf_top' in pk and pk['hf_top'] is not None and bool(np.any(np.isfinite(pk['hf_top']))):
+        hf_top = np.ascontiguousarray(pk['hf_top'], dtype=np.float64)
+        hf_bottom = np.ascontiguousarray(pk['hf_bottom'], dtype=np.float64)
+        hf_pitch = np.ascontiguousarray(pk['hf_pitch'], dtype=np.int32)
+        hf_origin = np.ascontiguousarray(pk['hf_origin'], dtype=np.float64)
         has_hf = True
     else:
-        hf_top = np.zeros((1, 1), dtype=np.float64)
-        hf_bottom = np.zeros((1, 1), dtype=np.float64)
+        hf_top = np.full((1, 1), -np.inf, dtype=np.float64)
+        hf_bottom = np.full((1, 1), -np.inf, dtype=np.float64)
         hf_pitch = np.zeros((1, 1), dtype=np.int32)
         hf_origin = np.zeros(2, dtype=np.float64)
         has_hf = False

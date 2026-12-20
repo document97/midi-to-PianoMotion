@@ -36,8 +36,11 @@ def _invalidate_stale_numba_cache():
     if not cache_dir.is_dir():
         return
     dep_mtimes = []
-    for name in ('config.py', 'biomechanics.py', 'kernels.py', 'packs.py', 'note_prep.py'):
-        p = pkg_dir / name
+    for name in (
+        'config.py', 'biomechanics.py', 'kernels.py', 'packs.py', 'note_prep.py', 'coupled26_eval.py',
+        '../arm.py', '../checks.py', '../elbows_fast.py',
+    ):
+        p = (pkg_dir / name).resolve()
         if p.exists():
             dep_mtimes.append(p.stat().st_mtime)
     if not dep_mtimes:

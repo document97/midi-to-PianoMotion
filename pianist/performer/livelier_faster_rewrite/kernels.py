@@ -620,10 +620,17 @@ def eval_idle_hover_contact(
             # White-key hover uses a comfortable Y band instead of pinning to a single razor line,
             # so hovering preparation digits never yank the wrist in-and-out along Y!
             ky_lo = zones[di, pi, 2] + 0.004
-            ky_hi_cap = black_front_y + (0.016 if (di > 0 and s_neck_open > 0.25) else (0.010 if di > 0 else -0.004))
-            ky_hi = zones[di, pi, 3] - 0.004
-            if ky_hi > ky_hi_cap and s_neck_open <= 0.25:
-                ky_hi = ky_hi_cap
+            ky_hi_full = zones[di, pi, 3] - 0.004
+            ky_hi_cap = black_front_y + (0.010 if di > 0 else -0.004)
+            if ky_hi_cap > ky_hi_full:
+                ky_hi_cap = ky_hi_full
+            u_no = (s_neck_open - 0.10) / 0.30
+            if u_no < 0.0:
+                u_no = 0.0
+            elif u_no > 1.0:
+                u_no = 1.0
+            s_no_w = u_no * u_no * (3.0 - 2.0 * u_no)
+            ky_hi = ky_hi_cap + s_no_w * (ky_hi_full - ky_hi_cap)
             if ky_hi < ky_lo:
                 ky_hi = ky_lo
             if cy < ky_lo:
@@ -635,7 +642,10 @@ def eval_idle_hover_contact(
         kz = (keys_raw[pi, 4] - kd128_row[p_hov]) + h_height
         max_h = 0.032 if di == 0 else 0.045
         adx = abs(cx - kx)
-        h_att = 1.0 if adx <= max_h else (max_h / adx) * 0.25
+        if adx <= max_h:
+            h_att = 1.0
+        else:
+            h_att = (max_h + max_h * math.tanh((adx - max_h) / max_h)) / adx
         dx = (cx - kx) * hw * dx_gain * h_att
         dy = dy_raw * hw * dy_gain * h_att
         dz = (cz - kz) * hw
@@ -645,7 +655,7 @@ def eval_idle_hover_contact(
 @njit(cache=True, nogil=True)
 def smooth_pad_to_key_gap_n(pts, nv, di, pitch_idx, depth_m, zones, black_front_y, tau=PAD_SMOOTH_TAU, s_neck_open=1.0):
     """Zero-alloc bottom-support contact returning `(dx, dy, dz, cx, cy, cz, z_min)` over `pts[:nv]`."""
-    cx, cy, cz, z_min = boltzmann_pad_contact_n(pts, nv, 0.0012)
+    cx, cy, cz, z_min = boltzmann_pad_contact_n(pts, nv, tau)
     dx, dy, dz, _, _, _ = smooth_pad_gap_from_contact(
         cx, cy, cz, z_min, di, pitch_idx, depth_m, zones, black_front_y, s_neck_open,
     )
@@ -655,7 +665,7 @@ def smooth_pad_to_key_gap_n(pts, nv, di, pitch_idx, depth_m, zones, black_front_
 @njit(cache=True, nogil=True)
 def smooth_pad_to_key_gap(pts, di, pitch_idx, depth_m, zones, black_front_y, tau=PAD_SMOOTH_TAU):
     """C-infinity Boltzmann BOTTOM-support contact residual `(dx, dy, dz, cx, cy, cz)`."""
-    cx, cy, cz, z_min = boltzmann_pad_contact_n(pts, pts.shape[0], 0.0012)
+    cx, cy, cz, z_min = boltzmann_pad_contact_n(pts, pts.shape[0], tau)
     return smooth_pad_gap_from_contact(cx, cy, cz, z_min, di, pitch_idx, depth_m, zones, black_front_y)
 
 
@@ -1004,7 +1014,7 @@ def seg_seg_dist(ax0, ay0, az0, ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1):
     c = d1x * rx  + d1y * ry  + d1z * rz
     f = d2x * rx  + d2y * ry  + d2z * rz
     denom = a * e - b * b
-    if denom > 1e-12:
+    if denom > 1e-12 * a * e:
         s = (b * f - c * e) / denom
         if s < 0.0:
             s = 0.0

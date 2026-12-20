@@ -455,7 +455,8 @@ def apply_flick_finger_nuance(t, hand, values, riding_digits, events, rig):
             tgt = target.copy()
             if d == 5:
                 # Outward splay of pinky away from ring finger using rig's own lateral sign convention
-                tgt[0] = float(wsign[5]) * 10.0 * (1.0 if best_ev.tier == 1 else 0.65)
+                side_s = 1.0 if hand == 'R' else -1.0
+                tgt[0] = -side_s * float(wsign[5]) * 10.0 * (1.0 if best_ev.tier == 1 else 0.65)
                 # Slightly stronger blend on the signature floating pinky
                 b_d = float(np.clip(best_w * (0.85 if best_ev.tier == 1 else 0.52), 0., 0.88))
             else:

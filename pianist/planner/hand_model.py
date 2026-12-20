@@ -12,7 +12,7 @@ on the chosen path become motion keyframes instead of being solved again.
 """
 from dataclasses import dataclass
 
-from .instrument import LOWEST_PITCH
+from .instrument import KEY_COUNT, LOWEST_PITCH
 
 POSE_RESOLUTION_METRES = .005   # poses closer than this are the same search state
 
@@ -53,7 +53,11 @@ class GeometricHandModel:
 
     # --- necessary screens ---
     def pair_feasible(self, hand, f1, p1, f2, p2):
-        return self._pair_ok_py[hand][f1][f2][p1 - LOWEST_PITCH][p2 - LOWEST_PITCH]
+        i1 = p1 - LOWEST_PITCH
+        i2 = p2 - LOWEST_PITCH
+        if i1 < 0 or i1 >= KEY_COUNT or i2 < 0 or i2 >= KEY_COUNT:
+            return False
+        return self._pair_ok_py[hand][f1][f2][i1][i2]
 
     def key_window(self, hand, finger, pitch):
         """Wrist range in which ``finger`` can hold ``pitch``."""

@@ -40,7 +40,7 @@ from .anchors import HOVER_SECONDS, KEY_RETURN_SECONDS, KEY_TRAVEL, REACH_TOLERA
 from .checks import BRUSH_DEPTH, Heightfield, stretched
 from .coherence import (COHERENCE_ROUNDS, FIGURE_PULLS, MOTION_CUT_SECONDS, ORIENTATION_PULLS, free_releases, least_sunk,
                         neighbour_targets, settle, sunk, vector_of, wide_settle)
-from .kinematics import DIGITS, SWING_LATERAL, Rig
+from .kinematics import DIGITS, LATERAL_BOUNDS, SWING_LATERAL, Rig
 from .torso import LEAN_NEAR, LEAN_GAIN, Torso, reach_window
 from . import elbows
 from .contacts import HandCapsules, finger_pairs, forearms_gap, hands_gap, pointing, raised_between
@@ -1154,11 +1154,18 @@ def rig_finger_spacing(rig_path):
     return float(np.mean(gaps))
 
 
-def sideways(frames, notes, rate):
+def sideways(frames, notes, rate, times_ref=None):
     """Share of presses where the playing finger swings sideways (the hand is not over its key)."""
-    swing = np.array([abs(frames[f'{n.hand}_values'][min(int(round((n.onset - frames['times'][0]) * rate)), len(frames['times']) - 1), n.digit - 1, 0])
-                      for n in notes.values()])
-    limit = np.array([SWING_LATERAL.get(n.digit, 24.) - 1. for n in notes.values()])
+    if not notes:
+        return dict(over_15_deg=0.0, at_limit=0.0, median_deg=0.0)
+    t_arr = times_ref if times_ref is not None else frames['times']
+    t0 = float(t_arr[0])
+    n_f = len(t_arr)
+    swing = np.array([
+        abs(frames[f'{n.hand}_values'][min(max(int(round((n.onset - t0) * rate)), 0), n_f - 1), n.digit - 1, 0])
+        for n in notes.values()
+    ])
+    limit = np.array([max(LATERAL_BOUNDS[n.digit]) - 1.0 for n in notes.values()])
     return dict(over_15_deg=round(float((swing > 15).mean()), 3), at_limit=round(float((swing >= limit).mean()), 3),
                 median_deg=round(float(np.median(swing)), 1))
 
@@ -1173,7 +1180,7 @@ def riding_sideways(frames):
         direction = np.abs(frames[f'{h}_pointing'])
         thumb = np.abs(frames[f'{h}_values'][:, 0, 0])[riding[:, 0]]
         swing = np.abs(frames[f'{h}_values'][:, 1:, 0])[riding[:, 1:]]
-        limit = np.array([SWING_LATERAL.get(d, 25.) - 1. for d in (2, 3, 4, 5)])
+        limit = np.array([max(LATERAL_BOUNDS[d]) - 1.0 for d in (2, 3, 4, 5)])
         at_limit = (np.abs(frames[f'{h}_values'][:, 1:, 0]) >= limit)[riding[:, 1:]]
         pointed = direction[:, 1:][riding[:, 1:]]
         p99 = (lambda a: round(float(np.percentile(a, 99)), 1) if len(a) else 0.)
@@ -2177,6 +2184,7 @@ def run(args):
                                              [(n.release - PEDAL_LEAD, held_to(n.release, n.sound_release)) for n in notes.values()
                                               if n.sound_release is not None and n.release < n.sound_release - 1e-3])
     frames['damper'] = damper_depth(frames['damper_intervals'], frames['times'])
+    times_unshifted = frames['times'].copy()
     frames['times'] = frames['times'] + intro          # outputs start at the lead-in
     frames['damper_intervals'] = frames['damper_intervals'] + intro
     np.savez_compressed(out / 'motion.npz', fps_source=rig.fps, rate=FRAME_RATE, **frames)
@@ -2202,7 +2210,7 @@ def run(args):
                     awkward_shapes=shape_report(chosen), intermediate_poses=intermediate, intermediate_dropped_snaps=dropped_snaps, refine_rounds=args.refine_rounds, refine_history=refine_history, held_keys_left_early=left_early, idle_hand_yield_mm=yielded, early_releases_for_wrist=freed, bridged_frames=bridged,
                     brushed_keys=brushed,
                     smoothness=smoothness(frames, FRAME_RATE),
-                    finger_sideways_at_press=sideways(frames, notes, FRAME_RATE),
+                    finger_sideways_at_press=sideways(frames, notes, FRAME_RATE, times_ref=times_unshifted),
                     finger_crossings=crossed,
                     riding_sideways=ride_swing,
                     finger_bodies=bodies,

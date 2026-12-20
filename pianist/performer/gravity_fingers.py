@@ -349,14 +349,13 @@ if _njit is not None:
                     wz = wl * wh * g_tone
                     if wz > 1e-4:
                         over_y = pts[k, 1] - (bed_y - 0.008)
-                        if over_y > -0.008:
-                            z = over_y / 0.004
-                            if z < -40.0:
-                                z = -40.0
-                            elif z > 40.0:
-                                z = 40.0
-                            sb = 0.004 * math.log1p(math.exp(z))
-                            u_bed += 0.5 * 1.4e4 * wz * sb * sb
+                        z = over_y / 0.004
+                        if z < -40.0:
+                            z = -40.0
+                        elif z > 40.0:
+                            z = 40.0
+                        sb = 0.004 * math.log1p(math.exp(z))
+                        u_bed += 0.5 * 1.4e4 * wz * sb * sb
         return u_g + u_el + u_th + u_bed
 
     @_njit(cache=True, nogil=True)

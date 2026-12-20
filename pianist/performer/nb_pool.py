@@ -55,17 +55,39 @@ def _fn_lock(fn):
     return lock
 
 
+_COMPILED_KEYS = set()
+
+
+def _probe_sig_key(fn, probe_args):
+    parts = []
+    for a in probe_args:
+        if hasattr(a, 'dtype') and hasattr(a, 'ndim'):
+            parts.append((type(a).__name__, str(a.dtype), int(a.ndim)))
+        elif isinstance(a, tuple) and hasattr(a, '_fields'):
+            parts.append((type(a).__name__, tuple(
+                (str(x.dtype), int(x.ndim)) if (hasattr(x, 'dtype') and hasattr(x, 'ndim')) else type(x).__name__
+                for x in a
+            )))
+        else:
+            parts.append(type(a).__name__)
+    return (id(fn), tuple(parts))
+
+
 def ensure_compiled(fn, *probe_args):
-    """Thread-safely compile a Numba dispatcher once before parallel fan-out.
+    """Thread-safely compile a Numba dispatcher once per signature before parallel fan-out.
 
     Returns ``True`` if this call actually executed ``fn(*probe_args)`` to trigger compilation,
-    or ``False`` if another thread (or earlier call) had already compiled ``fn``.
+    or ``False`` if another thread (or earlier call) had already compiled this signature.
     """
     sigs = getattr(fn, 'signatures', None)
-    if sigs is not None and len(sigs) == 0:
+    if sigs is None:
+        return False
+    sig_key = _probe_sig_key(fn, probe_args)
+    if len(sigs) == 0 or sig_key not in _COMPILED_KEYS:
         with _fn_lock(fn):
-            if len(fn.signatures) == 0:
+            if len(fn.signatures) == 0 or sig_key not in _COMPILED_KEYS:
                 fn(*probe_args)
+                _COMPILED_KEYS.add(sig_key)
                 return True
     return False
 

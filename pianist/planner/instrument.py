@@ -85,6 +85,8 @@ class Instrument:
                 if a is not None and b is not None:
                     maximum = max(abs(a['high_x'] - b['low_x']), abs(b['high_x'] - a['low_x']))
                     ok &= gap_x <= maximum
+                if f1 != f2:
+                    np.fill_diagonal(ok, False)
                 table[f1, :, f2, :] = ok
         return table
 
@@ -95,4 +97,8 @@ class Instrument:
         return self._wrist_win[hand][finger][pitch]
 
     def pair_feasible(self, hand, f1, p1, f2, p2):
-        return self._pair_ok_py[hand][f1][f2][p1 - LOWEST_PITCH][p2 - LOWEST_PITCH]
+        i1 = p1 - LOWEST_PITCH
+        i2 = p2 - LOWEST_PITCH
+        if i1 < 0 or i1 >= KEY_COUNT or i2 < 0 or i2 >= KEY_COUNT:
+            return False
+        return self._pair_ok_py[hand][f1][f2][i1][i2]

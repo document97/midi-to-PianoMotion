@@ -120,6 +120,10 @@ def code_key(*roots, extra=b''):
                 v = g[n]
                 if isinstance(v, (types.FunctionType, type)) and _ours(v):
                     todo.append(v)
+                elif isinstance(v, types.ModuleType) and _ours(v):
+                    mod_file = getattr(v, '__file__', None)
+                    if mod_file and Path(mod_file).is_file():
+                        digest.update(f'mod:{v.__name__}:'.encode() + Path(mod_file).read_bytes())
                 elif not isinstance(v, types.ModuleType):
                     b = _constant(v)
                     if b is not None:
