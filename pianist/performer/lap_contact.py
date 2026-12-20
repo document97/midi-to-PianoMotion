@@ -173,12 +173,12 @@ def fit_lap_poses(arm, skin, rig):
         if ub in arm.data.bones:
             u = arm.data.bones[ub]
             skip_bones.update(b.name for b in [u] + list(u.children_recursive))
-    hip_zs = []
+    hip_pts = []
     for hb in ('左足', '右足'):
         if hb in arm.pose.bones:
-            hip_zs.append(float((arm.matrix_world @ arm.pose.bones[hb].head).z))
-    if hip_zs:
-        hip_z_ref = max(hip_zs)
+            hip_pts.append(np.array(arm.matrix_world @ arm.pose.bones[hb].head, float))
+    if hip_pts:
+        hip_z_ref = max(float(p[2]) for p in hip_pts)
     else:
         hip_z_ref = max(float(rig.data['hands'][h]['lap'][2]) for h in 'LR')
     torso_bone_name = (rig.data.get('torso') or {}).get('bone', '上半身')
@@ -370,7 +370,10 @@ def fit_lap_poses(arm, skin, rig):
     front_y = pc.get('front_y')
     bottom_z = pc.get('bottom_z')
     side_prefix = {'L': '左', 'R': '右'}
-    mid_x = 0.5 * (hip_l[0] + hip_r[0])
+    if len(hip_pts) >= 2:
+        mid_x = 0.5 * (float(hip_pts[0][0]) + float(hip_pts[1][0]))
+    else:
+        mid_x = 0.5 * (float(rig.data['hands']['L']['lap'][0]) + float(rig.data['hands']['R']['lap'][0]))
     out = {}
 
     try:
