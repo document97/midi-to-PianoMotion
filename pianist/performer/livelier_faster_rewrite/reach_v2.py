@@ -49,10 +49,12 @@ REFERENCE_OCTAVE = {'L': 48, 'R': 72}
 PAIRS = tuple(combinations(DIGITS, 2))
 # Physical vertex-to-key-roof contact feasibility threshold (matches checks.OWN_KEY_TOLERANCE + 0.2mm flex)
 PAIR_OK_TOL_M = 0.00105
+# Explicit cache version tag to invalidate stale pair tables whenever feasibility gates tighten
+CACHE_VERSION = 'v3_batch3'
 
 
 def _v2_code_digest():
-    h = hashlib.sha256()
+    h = hashlib.sha256(CACHE_VERSION.encode('utf-8'))
     base = Path(__file__).parent
     for fname in (
         'config.py', 'geometry.py', 'kernels.py', 'packs.py', 'reach_v2.py',
@@ -589,10 +591,16 @@ def _solve_pair_batch_chunk(
         kx0_m = 0.5 * (keys_raw[pi0, 0] + keys_raw[pi0, 1])
         kx1_m = 0.5 * (keys_raw[pi1, 0] + keys_raw[pi1, 1])
         span_x = abs(kx1_m - kx0_m)
-        # Rig-calibrated honest anatomical span gate strictly for short interior thumb pairs (1-2, 1-3):
-        # prevents sideways 28-deg wrist twisting from faking impossible 6ths on d1-d3 or 5ths on d1-d2
-        # while keeping (1,4), (1,5), and long-finger pairs fully playable (zero chord/octave omissions).
+        # Rig-calibrated honest anatomical span gate for non-outer pairs:
+        # keeps short interior thumb pairs (1-2, 1-3) strictly gated at +0.018 m, keeps (1,4) & (1,5)
+        # plannable so 3/4-note octave chords auto-roll in note_prep Pass 0 instead of being omitted,
+        # and blocks genuinely impossible non-thumb stretches (f1 >= 2) past +0.028 m.
         if is_12_13 and span_x > mps[d0, d1] + 0.018:
+            out_ok[idx] = False
+            out_err[idx] = span_x - mps[d0, d1]
+            out_strain[idx] = np.inf
+            continue
+        if (f1 >= 2) and span_x > mps[d0, d1] + 0.028:
             out_ok[idx] = False
             out_err[idx] = span_x - mps[d0, d1]
             out_strain[idx] = np.inf

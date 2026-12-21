@@ -57,6 +57,7 @@ from .config import (
     POSTURE_MCP_LIFT_GUARD,
     POSTURE_PIP_HI,
     POSTURE_PIP_LO,
+    THUMB_LAT_SOFT_WALL_K,
     THUMB_STIFF,
     WEB_FAN_EQ_W,
     WEB_FAN_EQ_WIDE_W,
@@ -128,6 +129,10 @@ def eval_digit_arch_walls(
         fa = (1.0 - 0.50 * wf_t) * arch_scale
         lat_idl = LONG_STIFF_IDL_INTERIOR_LAT if (di == 1 or di == 2 or di == 3) else LONG_STIFF_IDL[0]
         w0 = (LONG_STIFF_ACT[0] * act_u + lat_idl * (1.0 - act_u)) * arch_scale
+        if wf_t > 0.0:
+            # Wide simultaneous chords/octaves naturally abduct outer digits across the span;
+            # relax active lateral centering smoothly with wf_t so d5 never drags d1 off its key.
+            w0 = w0 * (1.0 - 0.70 * wf_t * act_u)
         if di == 1 or di == 2 or di == 3:
             w0 = w0 * (1.0 - 0.65 * wf_t * (1.0 - act_u))
         w1 = (LONG_STIFF_ACT[1] * act_u + LONG_STIFF_IDL[1] * (1.0 - act_u)) * arch_scale
@@ -150,15 +155,18 @@ def eval_digit_arch_walls(
         flat_eff = wf_t if wf_t > flat_c else flat_c
         comp_pip = DIGIT_KEYBED_COMPLIANCE_DEG[di] * (1.0 + CURVATURE_COMPLIANCE_GAIN * flat_eff)
         comp_dip = comp_pip * DIGIT_DIP_COMPLIANCE_RATIO
-        t2 = qp2 - comp_pip * dep_n
-        pip_flr = POSTURE_PIP_LO[di - 1] - 1.5 * wf_t
+        # Quadratic attenuation on light/slow partial downstrokes avoids reverse-straightening PIP
+        # while preserving exact full-depth keybed compliance (dep_n == 1.0 -> dep_eff == 1.0).
+        dep_eff = dep_n * (0.5 + 0.5 * dep_n)
+        t2 = qp2 - comp_pip * dep_eff
+        pip_flr = POSTURE_PIP_LO[di - 1] - 14.5 * wf_t
         pip_min = LONG_PIP_BOUNDS[0] + 0.5
         if pip_flr < pip_min:
             pip_flr = pip_min
         if t2 < pip_flr and qp2 >= pip_flr:
             t2 = pip_flr
-        t3 = qp3 - comp_dip * dep_n
-        dip_flr = POSTURE_DIP_LO[di - 1] - 1.0 * wf_t
+        t3 = qp3 - comp_dip * dep_eff
+        dip_flr = POSTURE_DIP_LO[di - 1] - 9.8 * wf_t
         dip_min = LONG_DIP_BOUNDS[0] + 0.5
         if dip_flr < dip_min:
             dip_flr = dip_min
@@ -187,7 +195,8 @@ def eval_digit_arch_walls(
         lat_rel = 1.0 - (0.90 if (di == 1 or di == 2 or di == 3) else 0.90) * wf_t
         if di == 1 or di == 2 or di == 3:
             lat_rel = lat_rel * (0.35 + 0.65 * act_u)
-        kl = LAT_SOFT_WALL_K * wall_scale * lat_rel
+        kl_base = THUMB_LAT_SOFT_WALL_K if di == 0 else LAT_SOFT_WALL_K
+        kl = kl_base * wall_scale * lat_rel
         if q0 > sf:
             h, dh = smooth_hinge(q0 - sf, C2_HINGE_DELTA_DEG)
             rl = kl * h; drl = kl * dh
@@ -196,15 +205,16 @@ def eval_digit_arch_walls(
             rl = -kl * h; drl = kl * dh
 
         if di > 0:
-            km = MCP_LIFT_WALL_K * wall_scale * (1.0 - 0.15 * wf_t)
-            # Idle long fingers get +5.5 deg smooth dorsal MCP lift headroom (+1.5 active -> +7.0 idle)
-            # so poised non-playing digits clear raised black keys cleanly without fighting W_PEN_IDL.
-            mcp_guard = POSTURE_MCP_LIFT_GUARD + 5.5 * (1.0 - act_u)
+            km = MCP_LIFT_WALL_K * wall_scale * (1.0 - 0.55 * wf_t)
+            # Tight dorsal MCP guard (-4.0 deg active -> -3.0 deg idle) eliminates cocked d4/d5
+            # knuckles in normal/medium play while letting active fingers flatten across genuine wide octaves (wf_t > 0.55).
+            wf_oct = (wf_t - 0.55) / 0.45 if wf_t > 0.55 else 0.0
+            mcp_guard = POSTURE_MCP_LIFT_GUARD + 1.0 * (1.0 - act_u) + 5.5 * wf_oct * act_u
             if q1 > mcp_guard:
-                h, dh = smooth_hinge(q1 - mcp_guard, C2_HINGE_DELTA_DEG)
+                h, dh = smooth_hinge(q1 - mcp_guard, 1.5)
                 rm = km * h; drm = km * dh
 
-            pip_lo = POSTURE_PIP_LO[di - 1] - 1.5 * wf_t
+            pip_lo = POSTURE_PIP_LO[di - 1] - 14.5 * wf_t
             pip_min = LONG_PIP_BOUNDS[0] + 0.5
             if pip_lo < pip_min:
                 pip_lo = pip_min
@@ -218,7 +228,7 @@ def eval_digit_arch_walls(
                 h, dh = smooth_hinge(pip_lo - q2, 2.5)
                 rp = -kp * h; drp = kp * dh
 
-            dip_lo = POSTURE_DIP_LO[di - 1] - 1.0 * wf_t
+            dip_lo = POSTURE_DIP_LO[di - 1] - 9.8 * wf_t
             dip_min = LONG_DIP_BOUNDS[0] + 0.5
             if dip_lo < dip_min:
                 dip_lo = dip_min

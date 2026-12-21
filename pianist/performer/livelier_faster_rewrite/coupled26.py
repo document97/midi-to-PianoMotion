@@ -18,6 +18,7 @@ import numpy as np
 from numba import njit
 from scipy.ndimage import convolve1d
 
+from ..arm import ELBOW_FOLLOW
 from ..contacts import HandCapsules
 from ..kinematics import DIGITS
 from ..nb_pool import dispatch_chunks, ensure_compiled, get_outer_pool
@@ -596,7 +597,7 @@ def solve_hand_coupled_26dof_60hz(
     rig, solver, geom, hand, W60_init, Q60_init, sched60, kd128_60, times_60,
     w_lb6, w_ub6, lap_pose6=None, lap_f=None,
     shoulders_60=None, elbows_60=None,
-    other_W60=None, other_joints60=None, other_rad=None,
+    other_W60=None, other_joints60=None, other_rad=None, other_elbows_60=None,
     n_iters=10, is_polish=False,
 ):
     """Run true 60 Hz 26-DOF coupled spacetime LM across overlapping 12 s windows with left-overlap anchors."""
@@ -693,11 +694,11 @@ def solve_hand_coupled_26dof_60hz(
         fy_all = wy_all - el_arr[:, 1]
     elif has_sh:
         rest_ex = sh_arr[:, 0] + side * 0.045
-        fx_all = wx_all - (rest_ex + 0.32 * (wx_all - rest_ex))
+        fx_all = wx_all - (rest_ex + ELBOW_FOLLOW * (wx_all - rest_ex))
         fy_all = wy_all - (sh_arr[:, 1] + 0.055)
     else:
         rest_ex = float(sh0_def[0]) + side * 0.045
-        fx_all = wx_all - (rest_ex + 0.32 * (wx_all - rest_ex))
+        fx_all = wx_all - (rest_ex + ELBOW_FOLLOW * (wx_all - rest_ex))
         fy_all = wy_all - (float(sh0_def[1]) + 0.055)
     lap_m = sched60['lap_arc_w'] > 0.5
     play_m = (~lap_m) & (fy_all > 0.03)
@@ -705,16 +706,17 @@ def solve_hand_coupled_26dof_60hz(
         fyaw = np.degrees(np.arctan2(fx_all[play_m], fy_all[play_m]))
         cap = np.where((side != 0.0) & (fyaw * side > 0.0), WRIST_YAW_CAP_RADIAL, WRIST_YAW_CAP_ULNAR)
         a_req = np.abs(fyaw)
-        a_eff = cap * np.tanh(a_req / np.maximum(cap, 1e-6))
+        a_eff = cap * np.tanh(0.25 * a_req / np.maximum(cap, 1e-6))
         yaw_pref_raw[play_m] = -np.copysign(np.maximum(0.0, a_req - a_eff), fyaw)
         yb = sched60.get('yaw_bias')
         if yb is not None:
             yaw_pref_raw[play_m] = np.clip(yaw_pref_raw[play_m] + yb[play_m], -40.0, 40.0)
     if np.any(lap_m):
         yaw_pref_raw[lap_m] = sched60['lap_arc_pose'][lap_m, 3]
-    w_pref_60[:, 3] = _gauss_1d(yaw_pref_raw, dt, 0.16)
+    w_pref_60[:, 3] = _gauss_1d(yaw_pref_raw, dt, 0.085)
 
     has_other = (other_W60 is not None) and (other_joints60 is not None) and (other_rad is not None)
+    has_other_el = has_other and (other_elbows_60 is not None)
     if has_other:
         sig_o = max(0.5, 0.035 / max(float(dt), 1e-6))
         r_o = max(1, int(math.ceil(3.0 * sig_o)))
@@ -725,12 +727,15 @@ def solve_hand_coupled_26dof_60hz(
         if T >= 3:
             ow_sm[:, :3] = convolve1d(ow_sm[:, :3], ker_o, axis=0, mode='nearest')
             oj_sm = np.ascontiguousarray(convolve1d(np.ascontiguousarray(other_joints60, dtype=np.float64), ker_o, axis=0, mode='nearest'))
+            oel_sm = np.ascontiguousarray(convolve1d(np.ascontiguousarray(other_elbows_60, dtype=np.float64), ker_o, axis=0, mode='nearest')) if has_other_el else np.zeros((T, 3), dtype=np.float64)
         else:
             oj_sm = np.ascontiguousarray(other_joints60, dtype=np.float64).copy()
+            oel_sm = np.ascontiguousarray(other_elbows_60, dtype=np.float64).copy() if has_other_el else np.zeros((T, 3), dtype=np.float64)
         or_arr = np.ascontiguousarray(other_rad, dtype=np.float64)
     else:
         ow_sm = np.zeros((T, 6), dtype=np.float64)
         oj_sm = np.zeros((T, 5, 4, 3), dtype=np.float64)
+        oel_sm = np.zeros((T, 3), dtype=np.float64)
         or_arr = np.zeros((5, 3), dtype=np.float64)
 
     stick_xy, stick_wx, stick_wy = compute_note_stick_anchors_60hz(
@@ -753,7 +758,7 @@ def solve_hand_coupled_26dof_60hz(
         y_lo_play=y_lo_play, z_lo_play=z_lo_play, r_lo_play=r_lo_play, r_hi_play=r_hi_play,
         nw_y=float(nw[1]), white_top=white_top, side=side,
         has_sh=has_sh, has_el=has_el, r_soft_lim=r_soft_lim,
-        other_rad=or_arr, has_other=has_other, cap_rad=cap_rad, cap_tip_len=cap_tip_len,
+        other_rad=or_arr, has_other=has_other, has_other_el=has_other_el, cap_rad=cap_rad, cap_tip_len=cap_tip_len,
         web_rest=packed['web_rest'], web_slope=packed['web_slope'], web_wsign=packed['web_wsign'],
     )
     wts_pack = Coupled26Weights(
@@ -800,7 +805,7 @@ def solve_hand_coupled_26dof_60hz(
             still_h=still_h[s0:s1], still_d=still_d[s0:s1], lap_arc_w=sched60['lap_arc_w'][s0:s1],
             dist_act=dist_act[s0:s1], x_anc=x_anc, w_anc_w=w_anc_w, w_anc_q=w_anc_q,
             sh_arr=sh_arr[s0:s1], el_arr=el_arr[s0:s1], other_w=ow_sm[s0:s1], other_joints=oj_sm[s0:s1],
-            lam_hit=np.zeros((Tw, 5, 3), dtype=np.float64),
+            other_el=oel_sm[s0:s1], lam_hit=np.zeros((Tw, 5, 3), dtype=np.float64),
             w_pref_boost=w_pref_boost_60[s0:s1], w_damp_scale=w_damp_scale_60[s0:s1],
             act_env=act_env_60[s0:s1],
         )

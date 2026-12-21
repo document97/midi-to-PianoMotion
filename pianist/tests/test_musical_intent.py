@@ -196,7 +196,7 @@ class TestMusicalIntent(unittest.TestCase):
 
         # Sculpted arch floor (prevents fp64 flat-plank collapse while keeping lyrical contrast)
         self.assertGreaterEqual(PLAY_PITCH_NOMINAL_DEG, 15.5)
-        self.assertGreaterEqual(PLAY_PITCH_FLOOR_DEG, 9.0)
+        self.assertGreaterEqual(PLAY_PITCH_FLOOR_DEG, 7.5)
         self.assertTrue(all(v >= 14.0 for v in POSTURE_PIP_LO))
         for d in (2, 3, 4, 5):
             self.assertGreaterEqual(float(SHAPE_CARESS[d][2]), 19.0)

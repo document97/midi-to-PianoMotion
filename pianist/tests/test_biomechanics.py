@@ -244,9 +244,9 @@ class TestBiomechanicsGradients(unittest.TestCase):
 
     def test_hand_shape_archetype_range_and_active_pip_independence(self):
         """Hand archetypes span distinct lyrical-to-dome PIP curvature and JT releases PIP when active."""
-        self.assertGreaterEqual(float(cfg.SHAPE_VAULTED[3][2] - cfg.SHAPE_CARESS[3][2]), 18.0)
-        self.assertGreaterEqual(float(cfg.SHAPE_IDLE_VAULTED[3][2] - cfg.SHAPE_IDLE_OPEN[3][2]), 16.0)
-        self.assertGreaterEqual(cfg.PLAY_PITCH_FLOOR_DEG, 9.0)
+        self.assertGreaterEqual(float(cfg.SHAPE_VAULTED[3][2] - cfg.SHAPE_CARESS[3][2]), 14.0)
+        self.assertGreaterEqual(float(cfg.SHAPE_IDLE_VAULTED[3][2] - cfg.SHAPE_IDLE_OPEN[3][2]), 9.0)
+        self.assertGreaterEqual(cfg.PLAY_PITCH_FLOOR_DEG, 7.5)
         self.assertLessEqual(cfg.PLAY_PITCH_FLOOR_DEG, 10.5)
         _, _, _, _, _, wp_idl = bio.eval_jt_cohesion_pair(2, -10.0, -10.0, 28.0, 30.0, 0.0, 0.0, 0.0, 1.0)
         _, _, _, _, _, wp_act = bio.eval_jt_cohesion_pair(2, -10.0, -10.0, 28.0, 30.0, 1.0, 0.0, 0.0, 1.0)

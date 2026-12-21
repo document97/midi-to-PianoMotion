@@ -59,7 +59,7 @@ from ..pose import RELAXED
 from ..posture import natural_orientation
 from ..reach_flick import detect_quick_reaches, torso_flick_events
 from ..regions import performer_solvers
-from ..torso import LEAN_GAIN, LEAN_NEAR, Torso, reach_window
+from ..torso import LEAN_GAIN, LEAN_NEAR, Torso, bimanual_span_limit, reach_window
 
 from .geometry import V2HandGeometry
 from .reach_v2 import load_or_compute_v2
@@ -167,7 +167,7 @@ def run_v2(args, rig_override=None):
     geoms = {h: V2HandGeometry(rig, h) for h in 'LR'}
     sp_l = float(geoms['L'].max_pair_span[0, 4]) * 1000.0
     sp_r = float(geoms['R'].max_pair_span[0, 4]) * 1000.0
-    mode_sp = "unrolled block octaves" if min(sp_l, sp_r) >= 141.0 else "petite-hand graceful auto-roll on sustained 3+/4+ octaves"
+    mode_sp = "unrolled 2-note block octaves" if min(sp_l, sp_r) >= 141.0 else "petite-hand graceful auto-roll on over-span 2+/3+/4+ octaves"
     print(f'[rig-span] d5-d1 nominal span L={sp_l:.1f}mm R={sp_r:.1f}mm (octave=164.5mm) -> {mode_sp}', flush=True)
 
     slice_start = getattr(args, 'start', None)
@@ -198,6 +198,8 @@ def run_v2(args, rig_override=None):
     else:
         rest_x = {h: float(rig.neutral_wrist[h][0]) for h in 'LR'}
         reach_x = {h: reach_window(s, rig.data.get('torso'), RELAXED) for h, s in solvers.items()}
+        bi_span_max = bimanual_span_limit(solvers, rig.data.get('torso'))
+        arm_len_min = min(float(solvers[h].arm.l1 + solvers[h].arm.l2) for h in 'LR')
         plan_weights = Weights(
             lift_pedalled=True,
             key_finger_change=1.8,
@@ -216,7 +218,7 @@ def run_v2(args, rig_override=None):
             dict(
                 beam_width=beam_w, finger_options=5, outer_voice_bonus=1.5,
                 pair_table=table, pair_strain=strain,
-                rest_x=rest_x, reach_x=reach_x,
+                rest_x=rest_x, reach_x=reach_x, bimanual_span_max=bi_span_max, arm_len=arm_len_min,
                 hand_split=getattr(args, 'hand_split', 'soft'),
                 allow_crossing=not getattr(args, 'no_crossing', False),
                 weights=plan_weights,
@@ -582,6 +584,7 @@ def run_v2(args, rig_override=None):
             bed_front_y=bed_front_y, bed_bottom_z=bed_bottom_z, draw_back_min=draw_back_min[h],
             solver=solvers[h], use_coupled26=True,
             other_W60=ow60, other_joints60=oj60, other_rad=orad,
+            other_elbows_30=elbows_30[other_h],
             coupled_iters=n_iters, warm_W60=warm_res['W60'], warm_Q60=warm_res['Q60'],
             quick_reaches=quick_reaches[h], musical_intent=musical_intent,
             cached_sched60=sched60_cache[h], is_polish=is_polish,

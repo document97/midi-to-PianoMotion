@@ -30,7 +30,9 @@ EDGE_DROOP = -18.
 OUTRO_DROOP = -10.
 
 ELBOW_OUT = .040                # elbow rest: comfortably outside the shoulder without chicken-winging
-ELBOW_FOLLOW = .34              # share of the hand's sideways position the elbow follows (quieter upper arm on wrist micro-reaches)
+ELBOW_FOLLOW = .13              # local near-elbow virtual-pivot compliance (~13% sympathetic float, never rigidly pinned at 0)
+ELBOW_SWING_ZONE_RATIO = .65    # forearm-length (l2) fraction swept locally by forearm arc before macro follow rises
+ELBOW_FOLLOW_MACRO_EXCESS = .18 # smooth C1 excess lateral follow slope beyond the local forearm swing zone
 # The elbow rests AGAINST the ribs, never inside them: the torso's side surface (hip joints + this shell) is a
 # wall the elbow may not cross.
 BODY_SHELL = .030               # m the body's surface lies outside the hip joints (measured on the mesh: 30-40 mm)
@@ -102,16 +104,21 @@ def closest_elbow(shoulder, wrist, l1, l2, side, reference=None, angle=None, wal
     s, w = np.asarray(shoulder, FLOAT), np.asarray(wrist, FLOAT)
     if angle is not None:
         return center + radius * (t * math.cos(angle) + q * math.sin(angle))
-    # Relaxed pianist posture: elbows hang heavy slightly below wrist level and slightly wider than shoulders,
-    # naturally following ~42% of hand lateral motion.
+    # Relaxed pianist posture: for local/medium motion within the forearm swing zone (<= 0.65*l2),
+    # forearm+hand sweep horizontally around a virtual pivot slightly proximal to the elbow
+    # (~13% sympathetic elbow compliance); macro outer-register shifts add gentle C1 follow.
     rest_x = s[0] + side * ELBOW_OUT
-    preferred = np.array([rest_x + ELBOW_FOLLOW * (w[0] - rest_x), s[1] + .055, w[2] - .032], dtype=FLOAT)
+    dx_w = float(w[0] - rest_x)
+    adx = abs(dx_w)
+    extra = max(0.0, adx - ELBOW_SWING_ZONE_RATIO * float(l2))
+    eff_dx = math.copysign(ELBOW_FOLLOW * adx + ELBOW_FOLLOW_MACRO_EXCESS * (extra * extra) / (extra + 0.25 * float(l2)), dx_w) if adx > 1e-12 else 0.0
+    preferred = np.array([rest_x + eff_dx, s[1] + .055, w[2] - .032], dtype=FLOAT)
 
     def cost(theta):
         point = center + radius * (t * math.cos(theta) + q * math.sin(theta))
         error = point - preferred
         # Gentle anti-chicken-wing ceiling starting 15 mm above wrist (no cliff at neutral playing height!)
-        value = 3.5 * error[0] ** 2 + error[1] ** 2 + 7.5 * error[2] ** 2
+        value = 4.5 * error[0] ** 2 + error[1] ** 2 + 6.8 * error[2] ** 2
         value += 24. * max(0., point[2] - w[2] - .015) ** 2
         if wall is not None:
             value += ELBOW_BODY * max(0., side * (wall - point[0])) ** 2
@@ -122,7 +129,7 @@ def closest_elbow(shoulder, wrist, l1, l2, side, reference=None, angle=None, wal
     grid = np.linspace(-math.pi, math.pi, 81, dtype=FLOAT)
     candidates = center + radius * (np.cos(grid)[:, None] * t + np.sin(grid)[:, None] * q)
     errors = candidates - preferred
-    costs = (errors * errors) @ np.array([3.5, 1., 7.5], dtype=FLOAT) + 24. * np.maximum(0., candidates[:, 2] - w[2] - .015) ** 2
+    costs = (errors * errors) @ np.array([4.5, 1., 6.8], dtype=FLOAT) + 24. * np.maximum(0., candidates[:, 2] - w[2] - .015) ** 2
     if wall is not None:
         costs += ELBOW_BODY * np.maximum(0., side * (wall - candidates[:, 0])) ** 2
     if reference is not None:

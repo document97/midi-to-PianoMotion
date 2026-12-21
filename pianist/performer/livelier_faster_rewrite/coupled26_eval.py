@@ -15,6 +15,7 @@ import math
 import numpy as np
 from numba import njit
 
+from ..arm import ELBOW_FOLLOW
 from ..nb_pool import DEFAULT_WORKERS, dispatch_chunks, ensure_compiled
 from .biomechanics import (
     eval_collateral_ligament,
@@ -31,7 +32,11 @@ from .biomechanics import (
 )
 from .config import (
     ARM_REACH_GUARD_K,
+    ARM_REACH_HARD_DELTA_M,
+    ARM_REACH_HARD_K,
+    ARM_REACH_HARD_RATIO,
     ARM_REACH_HINGE_DELTA_M,
+    ARM_REACH_SOFT_RATIO,
     PAD_SMOOTH_TAU,
     Q_IDLE_D1_MULT,
     Q_IDLE_D2_MULT,
@@ -307,12 +312,18 @@ def _eval_frame_biomech_and_priors(
 
     # 3. Wrist ergonomic preferences + rig-calibrated smooth playing-envelope C2 barriers
     ae_t = win.act_env[t]
+    n_act_t = 0
+    for di_cnt in range(5):
+        if win.act_p[t, di_cnt] >= 21:
+            n_act_t += 1
     y_floor_t, y_ceil_t, z_floor_t, z_ceil_t, p_floor_t, p_ceil_t, r_lo_t, r_hi_t = eval_wrist_playing_corridor(
         aw_t, ae_t, wf_t,
         rig.y_lo_play, rig.z_lo_play, rig.r_lo_play, rig.r_hi_play, rig.nw_y, white_top, w_lb6, w_ub6,
     )
     for j in range(6):
         pref_w = eval_wrist_pref_weight(j, aw_t, ae_t, win.dist_act[t], wf_t, False) * win.w_pref_boost[t, j]
+        if j == 3 and n_act_t >= 2:
+            pref_w *= (0.50 if n_act_t == 2 else 0.30)
         sc = pref_w / w_scales[j]
         if compute_hg:
             g_t[j] += (sc * sc) * (xt[j] - win.w_pref[t, j])
@@ -331,18 +342,21 @@ def _eval_frame_biomech_and_priors(
             else:
                 c_t += 0.5 * rb * rb
 
-    # 4. C2 smooth shoulder arm-reach guard (gentle quadratic onset prevents rubber-band snapback)
+    # 4. Two-stage C2 shoulder arm-reach guard (soft cushion + steep elbow-singularity barrier)
     if rig.has_sh:
         dv0 = xt[0] - win.sh_arr[t, 0]
         dv1 = xt[1] - win.sh_arr[t, 1]
         dv2 = xt[2] - win.sh_arr[t, 2]
         dist_arm = math.sqrt(dv0 * dv0 + dv1 * dv1 + dv2 * dv2)
         if dist_arm > rig.r_soft_lim and dist_arm > 1e-6:
+            u0 = dv0 / dist_arm; u1 = dv1 / dist_arm; u2 = dv2 / dist_arm
+            # Attenuate soft reach cushion on idle frames so outer-register hands stay poised
+            # instead of getting yanked inward during air gaps; hard singularity wall stays 100%.
+            k_soft_arm = ARM_REACH_GUARD_K * (0.05 + 0.95 * ae_t)
             h_r, dh_r = smooth_hinge(dist_arm - rig.r_soft_lim, ARM_REACH_HINGE_DELTA_M)
-            r_arm = ARM_REACH_GUARD_K * h_r
+            r_arm = k_soft_arm * h_r
             if compute_hg:
-                j_rad = ARM_REACH_GUARD_K * dh_r
-                u0 = dv0 / dist_arm; u1 = dv1 / dist_arm; u2 = dv2 / dist_arm
+                j_rad = k_soft_arm * dh_r
                 jr_r = j_rad * r_arm
                 jr2 = j_rad * j_rad
                 g_t[0] += jr_r * u0; g_t[1] += jr_r * u1; g_t[2] += jr_r * u2
@@ -351,6 +365,20 @@ def _eval_frame_biomech_and_priors(
                 H_t[2, 0] += jr2 * u2 * u0; H_t[2, 1] += jr2 * u2 * u1; H_t[2, 2] += jr2 * u2 * u2
             else:
                 c_t += 0.5 * r_arm * r_arm
+            r_hard_lim = rig.r_soft_lim * (ARM_REACH_HARD_RATIO / ARM_REACH_SOFT_RATIO)
+            if dist_arm > r_hard_lim:
+                h_rh, dh_rh = smooth_hinge(dist_arm - r_hard_lim, ARM_REACH_HARD_DELTA_M)
+                r_arm_h = ARM_REACH_HARD_K * h_rh
+                if compute_hg:
+                    j_rh = ARM_REACH_HARD_K * dh_rh
+                    jr_rh = j_rh * r_arm_h
+                    jr2_h = j_rh * j_rh
+                    g_t[0] += jr_rh * u0; g_t[1] += jr_rh * u1; g_t[2] += jr_rh * u2
+                    H_t[0, 0] += jr2_h * u0 * u0; H_t[0, 1] += jr2_h * u0 * u1; H_t[0, 2] += jr2_h * u0 * u2
+                    H_t[1, 0] += jr2_h * u1 * u0; H_t[1, 1] += jr2_h * u1 * u1; H_t[1, 2] += jr2_h * u1 * u2
+                    H_t[2, 0] += jr2_h * u2 * u0; H_t[2, 1] += jr2_h * u2 * u1; H_t[2, 2] += jr2_h * u2 * u2
+                else:
+                    c_t += 0.5 * r_arm_h * r_arm_h
 
     # 5. Forearm wrist radial/ulnar deviation guard
     if aw_t < 0.35:
@@ -361,13 +389,16 @@ def _eval_frame_biomech_and_priors(
             dfx_dwx = 1.0
         elif rig.has_sh:
             rest_ex = win.sh_arr[t, 0] + side * 0.045
-            el_x = rest_ex + 0.32 * (xt[0] - rest_ex)
+            el_x = rest_ex + ELBOW_FOLLOW * (xt[0] - rest_ex)
             fx = xt[0] - el_x
             fy = xt[1] - (win.sh_arr[t, 1] + 0.055)
-            dfx_dwx = 0.68
+            dfx_dwx = 1.0 - ELBOW_FOLLOW
         if fy > 0.03:
             fyaw = math.degrees(math.atan2(fx, fy))
-            r_dev, j_dev = eval_wrist_dev_guard(xt[3], fyaw, side, 1.0 - 0.45 * wf_t)
+            # Keep full anti-flare alignment in air & single-note play; yield cleanly on 2+/3+/4+ chords
+            # so wrist-yaw guards never pull cross-center chord thumbs/pinkies off their keys.
+            dev_chord_sc = 1.0 if n_act_t <= 1 else (0.30 if n_act_t == 2 else 0.14)
+            r_dev, j_dev = eval_wrist_dev_guard(xt[3], fyaw, side, dev_chord_sc * (1.0 - 0.35 * wf_t))
             if r_dev != 0.0:
                 if compute_hg:
                     inv_r2 = (180.0 / math.pi) / (fx * fx + fy * fy)
@@ -402,19 +433,58 @@ def _eval_frame_biomech_and_priors(
                     for oj in range(4):
                         if win.other_joints[t, ob, oj, 2] > z_top_other:
                             z_top_other = win.other_joints[t, ob, oj, 2]
-                z_need = z_top_other + 0.032
+                z_need = z_top_other + 0.052
                 if xt[2] < z_need:
                     h_cr, dh_cr = smooth_hinge(z_need - xt[2], 0.008)
-                    k_cr = 175.0 * s_cr
+                    # Full anticipatory lift during free-air crossing flight; yield cleanly when
+                    # Left hand is actively depressing keys so crossing chords never float off keys.
+                    cr_gate = 1.0 - 0.85 * ae_t
+                    k_cr = 420.0 * s_cr * cr_gate
                     r_cr = k_cr * h_cr
                     if compute_hg:
-                        j0_cr = (175.0 * ds_dx0) * h_cr
+                        j0_cr = (420.0 * ds_dx0 * cr_gate) * h_cr
                         j2_cr = -k_cr * dh_cr
                         g_t[0] += j0_cr * r_cr; g_t[2] += j2_cr * r_cr
                         H_t[0, 0] += j0_cr * j0_cr; H_t[2, 2] += j2_cr * j2_cr
                         H_t[0, 2] += j0_cr * j2_cr; H_t[2, 0] += j0_cr * j2_cr
                     else:
                         c_t += 0.5 * r_cr * r_cr
+
+        # 7. 3D Forearm-to-Forearm Capsule Clearance Barrier (uses exact solved opposite elbow when available)
+        if rig.has_el and abs(xt[0] - win.other_w[t, 0]) < 0.30:
+            el0x = win.el_arr[t, 0]; el0y = win.el_arr[t, 1]; el0z = win.el_arr[t, 2]
+            owx = win.other_w[t, 0]; owy = win.other_w[t, 1]; owz = win.other_w[t, 2]
+            if rig.has_other_el:
+                oex = win.other_el[t, 0]; oey = win.other_el[t, 1]; oez = win.other_el[t, 2]
+            else:
+                o_sh_x = (-side) * 0.13
+                oex = o_sh_x + 0.35 * (owx - o_sh_x)
+                oey = owy - 0.185
+                oez = owz - 0.015
+            d_fa = seg_seg_dist(el0x, el0y, el0z, xt[0], xt[1], xt[2], oex, oey, oez, owx, owy, owz)
+            fa_min = 0.072
+            if d_fa < fa_min:
+                h_fa, dh_fa = smooth_hinge(fa_min - d_fa, 0.008)
+                k_fa = 18000.0
+                r_fa = k_fa * h_fa
+                if compute_hg:
+                    h_fd = 1e-5
+                    inv_2fd = 0.5 / h_fd
+                    d_px = seg_seg_dist(el0x, el0y, el0z, xt[0] + h_fd, xt[1], xt[2], oex, oey, oez, owx, owy, owz)
+                    d_mx = seg_seg_dist(el0x, el0y, el0z, xt[0] - h_fd, xt[1], xt[2], oex, oey, oez, owx, owy, owz)
+                    d_py = seg_seg_dist(el0x, el0y, el0z, xt[0], xt[1] + h_fd, xt[2], oex, oey, oez, owx, owy, owz)
+                    d_my = seg_seg_dist(el0x, el0y, el0z, xt[0], xt[1] - h_fd, xt[2], oex, oey, oez, owx, owy, owz)
+                    d_pz = seg_seg_dist(el0x, el0y, el0z, xt[0], xt[1], xt[2] + h_fd, oex, oey, oez, owx, owy, owz)
+                    d_mz = seg_seg_dist(el0x, el0y, el0z, xt[0], xt[1], xt[2] - h_fd, oex, oey, oez, owx, owy, owz)
+                    jf0 = -k_fa * dh_fa * (d_px - d_mx) * inv_2fd
+                    jf1 = -k_fa * dh_fa * (d_py - d_my) * inv_2fd
+                    jf2 = -k_fa * dh_fa * (d_pz - d_mz) * inv_2fd
+                    g_t[0] += jf0 * r_fa; g_t[1] += jf1 * r_fa; g_t[2] += jf2 * r_fa
+                    H_t[0, 0] += jf0 * jf0; H_t[0, 1] += jf0 * jf1; H_t[0, 2] += jf0 * jf2
+                    H_t[1, 0] += jf1 * jf0; H_t[1, 1] += jf1 * jf1; H_t[1, 2] += jf1 * jf2
+                    H_t[2, 0] += jf2 * jf0; H_t[2, 1] += jf2 * jf1; H_t[2, 2] += jf2 * jf2
+                else:
+                    c_t += 0.5 * r_fa * r_fa
     return c_t
 
 

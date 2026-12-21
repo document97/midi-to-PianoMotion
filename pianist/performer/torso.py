@@ -44,16 +44,16 @@ WAIST_FIRST = os.environ.get('PIANOMOTION_WAIST_FIRST', '1') != '0'
 # ---------- Base posture & reach geometry ----------
 FORWARD_LEAN_DEGREES = 3.0      # poised neutral upright-forward seated posture
 REACH_EASY, REACH_FULL = .82, .96
-LEAN_SHIFT = .118               # m max combined ergonomic lateral displacement (hips + waist + mild tilt)
-WAIST_TRANS_MAX = .072 if WAIST_FIRST else .048          # m max pure waist S-curve horizontal translation
-WAIST_SCURVE_LIMIT_DEG = 21.0 if WAIST_FIRST else 17.5   # deg max lower-lumbar S-curve bend (counter-leveled by upper chest)
-SHOULDER_TILT_LIMIT_DEG = 8.2 if WAIST_FIRST else 6.2    # deg soft ceiling on organic mild shoulder-line tilt
-LEAN_LIMIT_DEGREES = 14.5       # legacy compat alias (used only on single-bone fallback spines)
-LEAN_NEAR = .170                # m deadband around neutral shoulder x: C3..B5 stay completely calm; engages on outer reaches/crosses
-LEAN_GAIN = .78                 # ergonomic lateral follow gain past deadband
-LEAN_TAU, LEAN_RATE, LEAN_STEP = .90, .052, .05   # s, m/s, s: steady phrase-level commitment (zero cyclic ostinato pumping)
-TURN_DEGREES = 8.5 if WAIST_FIRST else 4.8               # deg ergonomic ribcage yaw toward active outer register
-CROSS_YAW_DEGREES = 9.0 if WAIST_FIRST else 7.0          # deg clockwise chest turn when L crosses right of center
+LEAN_SHIFT = .116               # m max combined ergonomic lateral displacement (calm mid-register, full outer reach)
+WAIST_TRANS_MAX = .072 if WAIST_FIRST else .046          # m max pure waist S-curve horizontal translation
+WAIST_SCURVE_LIMIT_DEG = 20.5 if WAIST_FIRST else 16.0   # deg max lower-lumbar S-curve bend (counter-leveled by upper chest)
+SHOULDER_TILT_LIMIT_DEG = 6.8 if WAIST_FIRST else 5.2    # deg soft ceiling on organic mild shoulder-line tilt
+LEAN_LIMIT_DEGREES = 12.5       # legacy compat alias (used only on single-bone fallback spines)
+LEAN_NEAR = .190                # m deadband around neutral shoulder x (scaled with rig arm length in _curves)
+LEAN_GAIN = .72                 # progressive ergonomic lateral follow gain past deadband
+LEAN_TAU, LEAN_RATE, LEAN_STEP = .92, .050, .05   # s, m/s, s: steady phrase-level commitment (zero cyclic rowing)
+TURN_DEGREES = 4.5 if WAIST_FIRST else 3.2               # deg calm ergonomic ribcage yaw toward active outer register
+CROSS_YAW_DEGREES = 5.5 if WAIST_FIRST else 4.5          # deg clockwise chest turn when L crosses right of center
 YAW_UNWIND_REACH = .90                                   # reach ratio above which chest yaw unwinds to preserve far-shoulder reach
 HEAD_STEADY = .85               # fraction of spine side-lean & yaw counter-compensated by the neck
 
@@ -64,7 +64,7 @@ HEAD_STEADY = .85               # fraction of spine side-lean & yaw counter-comp
 SLIDE_SHARE = .30               # max slide share of hip spacing (capped at SLIDE_MAX_CAP)
 SLIDE_MAX_CAP = .020 if WAIST_FIRST else .044            # m hard cap on bench shift (<= 2.0 cm subtle weight shift in waist-first mode)
 SLIDE_TRIGGER_REACH = .955 if WAIST_FIRST else .88       # reach ratio above which long sustained outer sections unlock a calm seat shift
-SLIDE_SHIFT_THRESHOLD = .088 if WAIST_FIRST else .028    # m sustained lateral shift desire before hips consider a calm shift
+SLIDE_SHIFT_THRESHOLD = .080 if WAIST_FIRST else .028    # m sustained lateral shift desire before hips consider a calm shift
 SLIDE_CORRIDOR_MARGIN = (WAIST_TRANS_MAX + 0.020) if WAIST_FIRST else 0.032  # m lateral reach absorbed by waist+tilt before corridor forces hip slide
 SLIDE_SECONDS = 3.5             # s macro-section Gaussian window: brief bass/treble leaps NEVER yank the hips!
 SLIDE_AHEAD, SLIDE_BACK = 1.8, 5.0
@@ -80,11 +80,11 @@ SEAT_YIELD_STEP = .04
 # ---------- Anatomical scapulohumeral clavicle limits ----------
 # Clavicles remain anchored in normal play; protraction engages smoothly on extreme reaches, crosses, and outer flicks.
 SHOULDER_FORWARD, SHOULDER_UP = .080, .012       # used by reach_window (planner compatibility)
-COLLAR_PROTRACT_MAX_DEG = 8.2   # deg max forward protraction (extreme reaches / crosses / outer flick)
-COLLAR_ELEV_MAX_DEG = 2.6       # deg max upward elevation
-COLLAR_DROP_MAX_DEG = 2.3       # deg max relaxed downward drop (accent arm-weight transfer)
-COLLAR_TAU = .30                # s smooth response (agile enough for outer flicks and L_over_R crosses)
-COLLAR_MAX_DEG_S = 24.0         # deg/s rate cap (graceful, non-jittery shoulders)
+COLLAR_PROTRACT_MAX_DEG = 7.8   # deg max forward protraction (engages strictly at extreme reaches >0.87 / crosses)
+COLLAR_ELEV_MAX_DEG = 1.8       # deg max upward elevation
+COLLAR_DROP_MAX_DEG = 1.5       # deg max relaxed downward drop (accent arm-weight transfer)
+COLLAR_TAU = .34                # s smooth response
+COLLAR_MAX_DEG_S = 18.0         # deg/s rate cap (graceful, non-jittery shoulders)
 
 # Legacy compat constant (unused by default full-body engine; kept in case external callers import it)
 BODY_STILL = float(os.environ.get('PIANOMOTION_BODY_STILL', '0'))
@@ -296,6 +296,44 @@ def reach_window(solver, torso, relaxed):
             finger_ext = max(beside) if side > 0 else min(beside)
         ends.append(moved[0] + side * reach + finger_ext)
     return tuple(ends)
+
+
+def bimanual_span_limit(solvers, torso, r_lim=0.955, compliance_m=0.032):
+    """Maximum simultaneous two-hand wrist X span (m) with torso centered between both hands.
+
+    Unlike single-hand ``reach_window`` (which grants each hand the full torso lateral lean + slide),
+    simultaneous extreme-bass + extreme-treble notes lock the torso near center. Derived directly
+    from the rig's 3D shoulder-to-wrist geometry under forward chest immersion.
+    """
+    from .posture import standard_shoulder
+    if 'L' not in solvers or 'R' not in solvers:
+        return None
+    ends = {}
+    for h, sign in (('L', -1.0), ('R', 1.0)):
+        s = solvers[h]
+        arm, wrist = s.arm, np.asarray(s.rig.neutral_wrist[h], FLOAT)
+        length = float(arm.l1 + arm.l2)
+        shoulder = standard_shoulder(s)
+        ahead = wrist - shoulder
+        ahead[2] = 0.0
+        n_a = float(np.linalg.norm(ahead))
+        if n_a > 1e-6:
+            ahead = ahead / n_a
+        fwd = shoulder + length * (SHOULDER_FORWARD * ahead + SHOULDER_UP * np.array([0.0, 0.0, 1.0], dtype=FLOAT))
+        moved = fwd
+        if torso is not None and torso.get('spine') and torso.get('neck'):
+            move = shoulder - np.array(torso['reference'][h], dtype=float)[:3, 3]
+            height = float(np.mean([np.array(m, dtype=FLOAT)[2, 3] for m in torso['reference'].values()]) - float(torso['pivot'][2]))
+            heads = [np.array(b['head'], float) + move for b in torso['spine']]
+            last = spine_transforms(
+                0.0, 0.0, heads, np.array(torso['neck']['head'], float) + move, height,
+                (0.0, 0.0, 0.0), sway=-(STYLE['forward_max'] + 3.2), tilt_rad=0.0,
+            )[-1]
+            moved = (last @ np.r_[fwd, 1.0])[:3]
+        across = (r_lim * length) ** 2 - (wrist[1] - moved[1]) ** 2 - (wrist[2] - moved[2]) ** 2
+        hx = math.sqrt(max(float(across), 0.0))
+        ends[h] = float(moved[0]) + sign * hx
+    return float(ends['R'] - ends['L'] + compliance_m)
 
 
 class Torso:
@@ -579,10 +617,11 @@ class Torso:
             ev_on, ev_rel, ev_vel, ev_hs, ev_wx, ev_rch = ev[:, 0], ev[:, 1], ev[:, 2], ev[:, 3], ev[:, 4], ev[:, 5]
             ref_x = {'L': float(self.reference['L'][0, 3]), 'R': float(self.reference['R'][0, 3])}
             # Build held samples so sustained chords anchor the body steadily
-            samp_t, samp_dx, samp_hs, samp_rch, samp_w, samp_wx = [], [], [], [], [], []
+            samp_t, samp_dx, samp_hs, samp_rch, samp_w, samp_wx, samp_arm = [], [], [], [], [], [], []
             for on, rel, vel, hs, wx, rch in ev:
                 h_key = 'L' if hs < 0 else 'R'
                 dx = wx - ref_x[h_key]
+                arm_len = float(self.arm_lengths[h_key])
                 base_w = (max(vel, 15.0) / 127.0) ** 0.6
                 ts = np.arange(on, max(on + 1e-4, rel), 0.30)
                 if not len(ts):
@@ -594,25 +633,37 @@ class Torso:
                     samp_rch.append(rch)
                     samp_w.append(base_w)
                     samp_wx.append(wx)
+                    samp_arm.append(arm_len)
             st = np.asarray(samp_t, float)
             sdx = np.asarray(samp_dx, float)
             shs = np.asarray(samp_hs, float)
             srch = np.asarray(samp_rch, float)
             sw = np.asarray(samp_w, float)
             swx = np.asarray(samp_wx, float)
+            sarm = np.asarray(samp_arm, float)
 
-            # Urgency weight: engages on far reaches (>0.85, e.g. C6+/G2-/crosses) so middle-register
-            # playing stays calm while outer registers & extreme bass/treble receive full body support.
-            urg = 1.0 + 18.0 * np.maximum(0.0, (srch - 0.85) / 0.14) ** 2
+            # Smooth C2 excess-reach lateral torso lean boost for petite arms on extreme registers
+            # (engages smoothly past |wx - sh_x| > 0.82 * (l1 + l2), zero inside normal range).
+            exc_x = np.maximum(0.0, np.abs(sdx) - 0.76 * sarm)
+            exc_boost = np.sign(sdx) * 1.15 * (exc_x * exc_x) / (exc_x + 0.025)
+
+            # Urgency weight: engages on far reaches (>0.85, e.g. C6+/G2-/crosses) and extreme-register
+            # excess reach so middle-register playing stays calm while outer registers get full body support.
+            urg = (
+                1.0
+                + 18.0 * np.maximum(0.0, (srch - 0.85) / 0.14) ** 2
+                + 28.0 * (exc_x / 0.06) ** 2
+            )
             eff_w = sw * urg
-            # Deadbanded lateral displacement desire (zero inside |dx| <= LEAN_NEAR = 0.170 m).
-            # In calm_still mode: widen deadband to 0.215 m whenever arm reach is relaxed (< 0.82) so
-            # middle-register notes and static holds stay steady while outer reaches keep full support.
+            # Rig-proportional lateral deadband: forearm-arc swing absorbs local/medium register cleanly
+            # without rowing the shoulders; torso engages smoothly past ~0.44*arm_len or high reach.
+            base_db = np.maximum(LEAN_NEAR, 0.44 * sarm)
             if self.calm_still:
-                near_db = np.where(srch > 0.82, LEAN_NEAR, LEAN_NEAR + 0.045)
-                lean_des = np.sign(sdx) * LEAN_GAIN * np.maximum(0.0, np.abs(sdx) - near_db)
+                near_db = np.where(srch > 0.84, base_db, base_db + 0.040)
             else:
-                lean_des = np.sign(sdx) * LEAN_GAIN * np.maximum(0.0, np.abs(sdx) - LEAN_NEAR)
+                near_db = base_db
+            lean_des = np.sign(sdx) * LEAN_GAIN * np.maximum(0.0, np.abs(sdx) - near_db) + exc_boost
+            lean_des = np.clip(lean_des, -LEAN_SHIFT, LEAN_SHIFT)
 
             # Horizontal reach capacity at 0.96 extension derived from actual rig shoulder-to-keyboard geometry
             # (accounting for ~35 mm forward chest immersion during wide spans — universal across all rig scales!)
@@ -747,21 +798,48 @@ class Torso:
                 dt_f = times - t_pk
                 sig = np.where(dt_f < 0.0, 0.28, 0.38)
                 bell = np.exp(-0.5 * (dt_f / sig) ** 2) * float(f_str) * play_env
-                flick_waist += float(f_side) * 0.022 * bell
-                flick_tilt += float(f_side) * math.radians(3.0) * bell
-                flick_yaw += -float(f_side) * math.radians(3.8) * bell
+                flick_waist += float(f_side) * 0.012 * bell
+                flick_tilt += float(f_side) * math.radians(1.5) * bell
+                flick_yaw += -float(f_side) * math.radians(2.0) * bell
                 h_f = 'L' if f_side < 0 else 'R'
                 flick_collar[h_f] = np.maximum(flick_collar[h_f], bell)
-            flick_waist = _rate_limit(_gauss_time(np.clip(flick_waist, -0.028, 0.028), step, 0.20), step, 0.045)
-            flick_tilt = _rate_limit(_gauss_time(np.clip(flick_tilt, -math.radians(3.8), math.radians(3.8)), step, 0.20), step, math.radians(7.0))
-            flick_yaw = _rate_limit(_gauss_time(np.clip(flick_yaw, -math.radians(5.0), math.radians(5.0)), step, 0.20), step, math.radians(9.0))
+            flick_waist = _rate_limit(_gauss_time(np.clip(flick_waist, -0.016, 0.016), step, 0.22), step, 0.032)
+            flick_tilt = _rate_limit(_gauss_time(np.clip(flick_tilt, -math.radians(2.0), math.radians(2.0)), step, 0.22), step, math.radians(5.0))
+            flick_yaw = _rate_limit(_gauss_time(np.clip(flick_yaw, -math.radians(2.5), math.radians(2.5)), step, 0.22), step, math.radians(6.0))
+
+        # Extreme-register transient waist lean for petite arms on genuine outer-register forays
+        # (3D reach > 0.89 or |wx - sh_x| > 0.78 * arm_len): respects corridor_lo..hi, calm in normal play.
+        ext_waist = np.zeros(n, dtype=float)
+        if self.events is not None and len(self.events):
+            ext_pos = np.zeros(n, dtype=float)
+            ext_neg = np.zeros(n, dtype=float)
+            for on, rel, vel, hs, wx, rch in self.events:
+                h_e = 'L' if hs < 0 else 'R'
+                dx_e = float(wx) - ref_x[h_e]
+                exc_r = float(rch) - 0.85
+                exc_x = (abs(dx_e) - 0.72 * self.arm_lengths[h_e]) / max(self.arm_lengths[h_e], 0.25)
+                exc_e = max(exc_r, exc_x)
+                if exc_e <= 0.0:
+                    continue
+                t_pk = 0.5 * (float(on) + min(float(rel), float(on) + 0.22))
+                dt_e = times - t_pk
+                sig_e = np.where(dt_e < 0.0, 0.28, 0.38)
+                bell_e = np.exp(-0.5 * (dt_e / sig_e) ** 2) * play_env
+                amp_e = 0.045 * min(1.0, exc_e / 0.10)
+                if dx_e > 0.0:
+                    ext_pos = np.maximum(ext_pos, amp_e * bell_e)
+                else:
+                    ext_neg = np.maximum(ext_neg, amp_e * bell_e)
+            ext_raw = np.clip(ext_pos - ext_neg, -0.045, 0.045)
+            if np.any(np.abs(ext_raw) > 1e-5):
+                ext_waist = _rate_limit(_gauss_time(ext_raw, step, 0.16), step, 0.11)
 
         # Grounded hip displacement: only sustained outer-register sections engage a modest bench shift
         # (<= 4.4 cm), held for >= SLIDE_DWELL seconds to prevent back-and-forth seat drift.
         slide_vals = np.zeros(n, dtype=float)
         if self.slide_max > 1e-4:
             # 1a. Macro-section lateral shift (3.2 s Gaussian filters out all brief leaps/dips!)
-            macro_shift = _gauss_time(erg_shift, step, SLIDE_SECONDS * 0.65)
+            macro_shift = _gauss_time(erg_shift + ext_waist, step, SLIDE_SECONDS * 0.65)
             excess_sh = np.sign(macro_shift) * np.maximum(0.0, np.abs(macro_shift) - SLIDE_SHIFT_THRESHOLD)
             if WAIST_FIRST:
                 slide_from_shift = np.clip(0.65 * excess_sh, -self.slide_max, self.slide_max)
@@ -834,11 +912,11 @@ class Torso:
         # Decompose remaining upper-body lateral displacement into:
         #   (A) Waist S-curve horizontal translation (level shoulder line, ~0 deg roll)
         #   (B) Mild shoulder tilt (bounded <= 6.2 deg, rate-limited <= 8.5 deg/s)
-        total_lat = erg_shift + 0.044 * cross_l + flick_waist
+        total_lat = erg_shift + 0.044 * cross_l + flick_waist + ext_waist
         total_lat = np.clip(total_lat, corridor_lo, corridor_hi) * play_env
         rem_lat = total_lat - slide_vals
         waist_trans = np.clip(rem_lat, -WAIST_TRANS_MAX, WAIST_TRANS_MAX)
-        waist_trans = _rate_limit(_gauss_time(waist_trans, step, 0.32), step, 0.055)
+        waist_trans = _rate_limit(_gauss_time(waist_trans, step, 0.28), step, 0.068)
         waist_trans = _gauss_time(waist_trans, step, 0.16)
 
         # Organic mild shoulder tilt: pairs naturally with waist lateral lean so high/low register reaches
@@ -859,9 +937,11 @@ class Torso:
         unwind_r = 1.0 - 0.85 * self._smooth((reach_curve['R'] - YAW_UNWIND_REACH) / 0.14)
         unwind_l = 1.0 - 0.85 * self._smooth((reach_curve['L'] - YAW_UNWIND_REACH) / 0.14)
         unwind = np.where(total_lat >= 0.0, unwind_r, unwind_l)
-        yaw_from_shift = -math.radians(TURN_DEGREES) * np.tanh(total_lat / max(LEAN_SHIFT * 0.72, 1e-6)) * unwind
+        yaw_from_shift = -math.radians(TURN_DEGREES) * np.tanh(total_lat / max(LEAN_SHIFT * 0.78, 1e-6)) * unwind
         cross_yaw = -math.radians(CROSS_YAW_DEGREES) * cross_l
-        erg_yaw = _rate_limit(_gauss_time(yaw_from_shift + cross_yaw + flick_yaw, step, 0.28), step, math.radians(15.0))
+        yaw_lim = math.radians(7.0)
+        erg_yaw = yaw_lim * np.tanh((yaw_from_shift + cross_yaw + flick_yaw) / yaw_lim)
+        erg_yaw = _rate_limit(_gauss_time(erg_yaw, step, 0.34), step, math.radians(10.0))
 
         # 2. Musical Phrasing Engine (energy immersion, chord weight-drop, organic sway, breathing)
         expr_pitch = np.zeros(n, dtype=float)  # rad (>0 forward immersion into keys)
@@ -880,7 +960,10 @@ class Torso:
 
         if self.events is not None and len(self.events):
             max_r_all = np.maximum(reach_curve['L'], reach_curve['R'])
-            span_fwd = 4.6 * self._smooth((max_r_all - 0.88) / 0.16)
+            span_fwd = (
+                4.6 * self._smooth((max_r_all - 0.88) / 0.16)
+                + 4.4 * self._smooth((max_r_all - 0.96) / 0.12)
+            )
             if (not self.calm_still) and (self.musical_intent is not None):
                 # 3-layer MusicalIntent immersion: macro section energy + 3-act phrase arch + proximal-lead
                 # accent dips + ergonomic wide-span assist (never freezes on compact mid-register climaxes!)
@@ -894,9 +977,9 @@ class Torso:
                 expr_pitch = math.radians(1.0) * _gauss_time(fwd_deg * play_env, step, 0.22)
                 expr_pitch = _rate_limit(expr_pitch, step, math.radians(10.5))
                 expr_pitch = _gauss_time(expr_pitch, step, 0.08)
-                # Subtle, non-periodic melodic-register lateral sway & chest yaw (attenuated in fast runs)
-                expr_side = _rate_limit(_gauss_time(np.radians(mi_sway) * play_env, step, 0.35), step, math.radians(4.5))
-                expr_yaw = _rate_limit(_gauss_time(np.radians(mi_yaw) * play_env, step, 0.35), step, math.radians(6.0))
+                # Subtle, restrained concert-pianist melodic sway & chest yaw (never swings shoulders wide)
+                expr_side = _rate_limit(_gauss_time(0.45 * np.radians(mi_sway) * play_env, step, 0.42), step, math.radians(3.0))
+                expr_yaw = _rate_limit(_gauss_time(0.45 * np.radians(mi_yaw) * play_env, step, 0.42), step, math.radians(3.5))
             else:
                 ev = self.events
                 ev_on, ev_rel, ev_vel, ev_hs, ev_wx = ev[:, 0], ev[:, 1], ev[:, 2], ev[:, 3], ev[:, 4]
@@ -984,12 +1067,16 @@ class Torso:
         collar_pro = {'L': np.zeros(n, dtype=float), 'R': np.zeros(n, dtype=float)}
         collar_elv = {'L': np.zeros(n, dtype=float), 'R': np.zeros(n, dtype=float)}
         for h_key in ('L', 'R'):
-            r_h = _gauss_time(reach_curve[h_key], step, 0.42)
+            r_h = _gauss_time(reach_curve[h_key], step, 0.30)
             fl_h = _gauss_time(flick_collar[h_key], step, 0.14)
-            # Protraction: zero in normal play; engages on extreme reach (>0.86), L_over_R cross, or outer flick
-            pro_raw = COLLAR_PROTRACT_MAX_DEG * (0.85 * self._smooth((r_h - 0.86) / 0.14)) + 4.4 * fl_h
+            # Protraction: zero in normal play; engages only on genuine extreme reach (>0.87) or L_over_R cross
+            pro_raw = (
+                COLLAR_PROTRACT_MAX_DEG
+                * (0.80 * self._smooth((r_h - 0.87) / 0.12) + 0.45 * self._smooth((r_h - 0.95) / 0.08))
+                + 2.2 * fl_h
+            )
             if h_key == 'L':
-                pro_raw = pro_raw + 5.5 * cross_l
+                pro_raw = pro_raw + 3.5 * cross_l
             pro_deg = COLLAR_PROTRACT_MAX_DEG * np.tanh(pro_raw / max(COLLAR_PROTRACT_MAX_DEG, 1e-6)) * play_env
             pro_deg = _rate_limit(_gauss_time(pro_deg, step, COLLAR_TAU), step, COLLAR_MAX_DEG_S)
 

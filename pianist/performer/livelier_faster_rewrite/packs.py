@@ -213,6 +213,7 @@ class Coupled26WindowPack(NamedTuple):
     el_arr: np.ndarray
     other_w: np.ndarray
     other_joints: np.ndarray
+    other_el: np.ndarray
     lam_hit: np.ndarray
     w_pref_boost: np.ndarray
     w_damp_scale: np.ndarray
@@ -237,6 +238,7 @@ class Coupled26RigPack(NamedTuple):
     r_soft_lim: float
     other_rad: np.ndarray
     has_other: bool
+    has_other_el: bool
     cap_rad: np.ndarray
     cap_tip_len: np.ndarray
     web_rest: np.ndarray

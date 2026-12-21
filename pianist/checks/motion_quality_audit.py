@@ -1,22 +1,22 @@
-"""Upgraded quantitative motion quality audit across four pillars:
+"""Comprehensive 5-pillar quantitative visual & physical piano motion quality audit:
 
-  1. Sloppy / Wrong-Key Playing ("乱弹率"):
-     Evaluated at ground-truth visual keybed-bottom frames synchronized with ``motion.npz['key_depth']``
-     so genuine rolled chords are never false-flagged while real off-key hits, mid-air ghost strikes,
-     and heavy neighbor-key penetrations are measured accurately.
-  2. Composure & Economy ("从容度"):
-     Wrist speed distribution, frantic fraction (>0.85 m/s), 1-second wrist-X oscillation thrash
-     windows, wrist-X path economy ratio, wrist rotational velocities (yaw/pitch/roll p95), and
-     idle-finger restlessness (non-playing MCP/PIP angular velocity p95).
-  3. Key-Damping Feel & Curvature-Dependent Per-Finger Strength ("琴键阻尼感与分指曲度发力"):
-     Key downstroke felt-landing deceleration ratio, depth dynamic spread, viscous damped key-return
-     duration & asymmetry, plus per-digit x curvature (arched vs flattened) PIP keybed compliance
-     and forearm-roll / arm-weight support differentiation.
-  4. Opening Smoothness ("起手式顺滑度"):
-     Pure-intro & handoff wrist jerk ceilings preventing regression of critically-damped openings.
+  0. Hard Collisions & Body Integrity (Top of Report — Un-Gameable Hard Gates):
+     Forearm-to-forearm penetration, hand-to-hand penetration, intra-hand finger overlap,
+     arm IK failures & 180-deg elbow hyperextension, lap/thigh/keybed penetration, and
+     elbow-swing blocked/stretch counts.
+  1. Elbow Flexion Angle & Angular Velocity ("小臂和大臂夹角及变化率"):
+     Upper-arm-to-forearm angle distribution, near-singularity frame counts (>=165/168/177 deg),
+     |d(elbow_ang)/dt| (p50/p95/p99/max, %>180 deg/s, %>250 deg/s), |d2/dt2| p99, and top 5 peaks.
+  2. Sloppy / Wrong-Key Playing ("乱弹率"):
+     Evaluated at ground-truth visual keybed-bottom frames synchronized with ``motion.npz['key_depth']``.
+  3. Composure & Wrist Dynamics ("从容度"):
+     Wrist speed, frantic %, 1s thrash, economy ratio, y_saw/z_pump/xz_loops/xy_loops, rot_vel, idle_vel.
+  4. Key Mechanics, Strength x Curvature & Opening Smoothness.
+
+Ends with an honest VERDICT: PASS / FAIL banner (exits with code 1 under ``--strict`` on FAIL).
 
 Usage:
-    python release/pianist/checks/motion_quality_audit.py <run_dir> [<run_dir2> ...] [--json out.json]
+    python release/pianist/checks/motion_quality_audit.py <run_dir> [<run_dir2> ...] [--strict] [--json out.json]
 """
 from __future__ import annotations
 
@@ -63,15 +63,27 @@ def _smooth_1d(x: np.ndarray, sigma_frames: float) -> np.ndarray:
     return np.convolve(np.pad(x, r, mode='edge'), ker, mode='valid')
 
 
-def _find_actual_key_bottom_frame(kd_col: np.ndarray, times: np.ndarray, t_plan: float) -> tuple[int, float]:
+def _find_actual_key_bottom_frame(
+    kd_col: np.ndarray,
+    times: np.ndarray,
+    t_plan: float,
+    t_next_same_pitch: float | None = None,
+) -> tuple[int, float]:
     """Locate the actual visual keybed-bottom frame for a note near ``t_plan`` (seconds in motion.npz clock).
+
+    When ``t_next_same_pitch`` is given, the upper search bound is clamped to
+    ``min(t_plan + 0.185, t_next_same_pitch - 0.025)`` so rapid same-key re-articulations
+    never drift onto a subsequent strike of the same pitch.
 
     Returns ``(k_bottom, stagger_ms)`` where ``stagger_ms`` is the visual delay relative to ``t_plan``
     (near 0 ms for simultaneous notes, ~30-150 ms for ergonomically rolled upper chord notes).
     """
     T = len(times)
+    hi_t = t_plan + 0.185
+    if t_next_same_pitch is not None and np.isfinite(t_next_same_pitch):
+        hi_t = min(hi_t, max(t_plan + 0.025, float(t_next_same_pitch) - 0.025))
     k0 = int(np.clip(np.searchsorted(times, t_plan - 0.025, side='left'), 0, T - 1))
-    k1 = int(np.clip(np.searchsorted(times, t_plan + 0.185, side='right'), k0 + 1, T))
+    k1 = int(np.clip(np.searchsorted(times, hi_t, side='right'), k0 + 1, T))
     seg = kd_col[k0:k1]
     if len(seg) == 0:
         kp = int(np.clip(np.searchsorted(times, t_plan, side='left') + 1, 0, T - 1))
@@ -226,6 +238,142 @@ def _audit_key_mechanics(kd: np.ndarray, dt: float, times: np.ndarray, kp_idx: d
     )
 
 
+def _find_negative_episodes(
+    gap_m: np.ndarray | None,
+    dt: float,
+    threshold_m: float = 0.0,
+    top_n: int = 5,
+) -> dict:
+    """Summarize contiguous frames where ``gap_m < threshold_m`` (distances in metres, output in mm)."""
+    if gap_m is None or len(gap_m) == 0:
+        return dict(frames=0, worst_mm=0.0, episodes=[])
+    arr = np.asarray(gap_m, dtype=np.float64)
+    mask = np.isfinite(arr) & (arr < threshold_m)
+    n_bad = int(mask.sum())
+    worst_mm = round(float(np.min(arr[mask])) * 1000.0, 2) if n_bad > 0 else round(float(np.nanmin(arr)) * 1000.0, 2)
+    episodes = []
+    if n_bad > 0:
+        idx = np.flatnonzero(mask)
+        splits = np.where(np.diff(idx) > 1)[0] + 1
+        for run in np.split(idx, splits):
+            k0, k1 = int(run[0]), int(run[-1])
+            dur_ms = round((k1 - k0 + 1) * dt * 1000.0, 1)
+            w_mm = round(float(np.min(arr[k0:k1 + 1])) * 1000.0, 2)
+            episodes.append((k0 // 2 + 1, k1 // 2 + 1, dur_ms, w_mm))
+        episodes.sort(key=lambda e: e[3])
+    return dict(frames=n_bad, worst_mm=worst_mm, episodes=episodes[:top_n])
+
+
+def _compute_elbow_kinematics(
+    m,
+    rig,
+    te,
+    times: np.ndarray,
+    dt: float,
+    intro_s: float,
+    h: str,
+) -> dict:
+    """Compute exact upper-arm-to-forearm angle (deg) and angular velocity |d(elbow_ang)/dt| (deg/s)."""
+    T = len(times)
+    w = m[f'{h}_wrist'][:, :3].astype(np.float64)
+    aw_key = f'{h}_arm_world'
+    if aw_key in m.files and m[aw_key].shape[0] == T and m[aw_key].shape[1] >= 2:
+        aw = m[aw_key].astype(np.float64)
+        sh = aw[:, 0]
+        el = aw[:, 1]
+        u = sh - el
+        f = w - el
+        un = np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-9)
+        fn = np.maximum(np.linalg.norm(f, axis=1, keepdims=True), 1e-9)
+        cos_a = np.clip(np.sum((u / un) * (f / fn), axis=1), -1.0, 1.0)
+        ang = np.degrees(np.arccos(cos_a))
+    else:
+        arm = rig.arms[h]
+        l1, l2 = float(arm.l1), float(arm.l2)
+        if te is not None and f'{h}_sh' in te.files:
+            t_sh = te[f'{h}_sh_t'].astype(np.float64) if f'{h}_sh_t' in te.files else te['times'].astype(np.float64)
+            sh_raw = te[f'{h}_sh'].astype(np.float64)
+            sh = np.column_stack([np.interp(times, t_sh, sh_raw[:, c]) for c in range(3)])
+        else:
+            sh = np.broadcast_to(arm.pre_upper_world[:3, 3], (T, 3)).astype(np.float64)
+        d = np.linalg.norm(w - sh, axis=1)
+        cos_a = np.clip((l1 * l1 + l2 * l2 - d * d) / max(2.0 * l1 * l2, 1e-9), -1.0, 1.0)
+        ang = np.degrees(np.arccos(cos_a))
+
+    vel = np.abs(np.diff(ang) / dt) if T > 1 else np.zeros(1, dtype=np.float64)
+    acc = np.abs(np.diff(ang, n=2) / (dt * dt)) if T > 2 else np.zeros(1, dtype=np.float64)
+
+    min_sep = max(1, int(round(0.25 / dt)))
+    top_peaks = []
+    if len(vel) > 0:
+        order = np.argsort(vel)[::-1]
+        picked: list[int] = []
+        for idx in order:
+            k = int(idx)
+            if all(abs(k - p) >= min_sep for p in picked):
+                picked.append(k)
+                f30 = k // 2 + 1
+                t_mus = round(float(times[k]) - intro_s, 2)
+                ang_k = round(float(max(ang[k], ang[min(k + 1, T - 1)])), 1)
+                top_peaks.append((f30, t_mus, ang_k, round(float(vel[k]), 1)))
+                if len(top_peaks) >= 5:
+                    break
+
+    k_max_ang = int(np.argmax(ang)) if T > 0 else 0
+    return dict(
+        ang_min_deg=round(float(np.min(ang)), 1) if T > 0 else 0.0,
+        ang_p50_deg=round(float(np.median(ang)), 1) if T > 0 else 0.0,
+        ang_p95_deg=round(float(np.percentile(ang, 95)), 1) if T > 0 else 0.0,
+        ang_max_deg=round(float(np.max(ang)), 1) if T > 0 else 0.0,
+        frames_ge_165=int((ang >= 165.0).sum()),
+        frames_ge_168=int((ang >= 168.0).sum()),
+        frames_ge_177=int((ang >= 177.0).sum()),
+        worst_ang_f30=k_max_ang // 2 + 1,
+        vel_p50_deg_s=round(float(np.median(vel)), 1),
+        vel_p95_deg_s=round(float(np.percentile(vel, 95)), 1),
+        vel_p99_deg_s=round(float(np.percentile(vel, 99)), 1),
+        vel_max_deg_s=round(float(np.max(vel)), 1),
+        pct_over_180_deg_s=round(100.0 * float(np.mean(vel > 180.0)), 2),
+        pct_over_250_deg_s=round(100.0 * float(np.mean(vel > 250.0)), 2),
+        acc_p99_deg_s2=round(float(np.percentile(acc, 99)), 0),
+        top_peaks=top_peaks,
+    )
+
+
+def evaluate_verdict(res: dict) -> dict:
+    """Evaluate honest PASS / FAIL verdict against non-negotiable physical & visual hard gates."""
+    breaches: list[str] = []
+    col = res.get('collisions', {})
+    fa = col.get('forearms', {})
+    if fa.get('frames', 0) > 0:
+        breaches.append(f"forearms_gap<0: {fa['frames']} fr (worst {fa['worst_mm']:.1f} mm)")
+    ha = col.get('hands', {})
+    if ha.get('frames', 0) > 0 and ha.get('worst_mm', 0.0) < -3.0:
+        breaches.append(f"hands_gap<-3mm: {ha['frames']} fr (worst {ha['worst_mm']:.1f} mm)")
+
+    for h in ('L', 'R'):
+        ik = col.get('arm_ik', {}).get(h, {})
+        if ik.get('arm_ok_false_frames', 0) > 0:
+            breaches.append(f"{h}_arm_ok=False: {ik['arm_ok_false_frames']} fr")
+        hd = res.get('hands', {}).get(h, {})
+        el = hd.get('elbow', {})
+        if el.get('frames_ge_177', 0) > 0:
+            breaches.append(f"{h}_elbow_ang>=177deg: {el['frames_ge_177']} fr (max {el['ang_max_deg']} deg @ f30={el['worst_ang_f30']})")
+        if el.get('vel_max_deg_s', 0.0) > 500.0:
+            breaches.append(f"{h}_elbow_vel_max>500deg/s: {el['vel_max_deg_s']:.1f} deg/s")
+        if hd.get('n_notes', 0) >= 10:
+            sl = hd.get('sloppy', {})
+            if sl.get('wrong_key_pct', 0.0) > 3.0:
+                breaches.append(f"{h}_wrong_key>3%: {sl['wrong_key_pct']:.2f}%")
+            if sl.get('heavy_pen_pct', 0.0) > 5.0:
+                breaches.append(f"{h}_heavy_pen>5%: {sl['heavy_pen_pct']:.2f}%")
+
+    return dict(
+        verdict='PASS' if not breaches else 'FAIL',
+        breaches=breaches,
+    )
+
+
 def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
     run_dir = Path(run_dir)
     m = np.load(run_dir / 'motion.npz', allow_pickle=True)
@@ -233,6 +381,8 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
     rep = json.loads((run_dir / 'report.json').read_text(encoding='utf-8'))
     diag_path = run_dir / 'diagnostics.npz'
     diag = np.load(diag_path, allow_pickle=True) if diag_path.exists() else None
+    te_path = run_dir / 'torso_elbows.npz'
+    te = np.load(te_path, allow_pickle=True) if te_path.exists() else None
 
     rig_path = _resolve_rig(run_dir)
     cache_key = (str(rig_path), os.environ.get('PIANOMOTION_CHARACTER_SCALE', ''), os.environ.get('PIANOMOTION_HAND_SCALE', ''))
@@ -260,14 +410,84 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
         if float(n.get('physical_release', n.get('end', n['start']))) >= t_win_lo and float(n['start']) <= t_win_hi
     ]
 
-    hands_touch_frames = 0
-    if diag is not None and 'hands_gap' in diag.files:
-        hands_touch_frames = int((diag['hands_gap'] < 0.0).sum())
+    forearms_col = _find_negative_episodes(
+        diag['forearms_gap'] if (diag is not None and 'forearms_gap' in diag.files) else None,
+        dt, threshold_m=0.0,
+    )
+    hands_col = _find_negative_episodes(
+        diag['hands_gap'] if (diag is not None and 'hands_gap' in diag.files) else None,
+        dt, threshold_m=0.0,
+    )
+    hands_touch_frames = int(hands_col['frames'])
+    finger_overlap_col = {}
+    arm_ik_col = {}
+    lap_pen_col = {}
+    elbow_kin = {}
+    for h in ('L', 'R'):
+        elbow_kin[h] = _compute_elbow_kinematics(m, rig, te, times, dt, intro_s, h)
+        fo_frames, fo_worst_mm, fo_worst_f30 = 0, 0.0, 0
+        if diag is not None:
+            if f'{h}_finger_overlap' in diag.files:
+                fo = np.asarray(diag[f'{h}_finger_overlap'], dtype=np.float64)
+                if fo.ndim > 1:
+                    fo = np.nanmax(fo, axis=tuple(range(1, fo.ndim)))
+                fo_mask = np.isfinite(fo) & (fo > 0.0)
+                if fo_mask.any():
+                    fo_frames = int(fo_mask.sum())
+                    k_fo = int(np.argmax(np.where(fo_mask, fo, -1.0)))
+                    fo_worst_mm = round(float(fo[k_fo]) * 1000.0, 2)
+                    fo_worst_f30 = k_fo // 2 + 1
+            elif f'{h}_finger_gap' in diag.files:
+                fg = np.asarray(diag[f'{h}_finger_gap'], dtype=np.float64)
+                if fg.ndim > 1:
+                    fg = np.nanmin(fg, axis=tuple(range(1, fg.ndim)))
+                fg_mask = np.isfinite(fg) & (fg < 0.0)
+                if fg_mask.any():
+                    fo_frames = int(fg_mask.sum())
+                    k_fo = int(np.argmin(np.where(fg_mask, fg, 1.0)))
+                    fo_worst_mm = round(float(-fg[k_fo]) * 1000.0, 2)
+                    fo_worst_f30 = k_fo // 2 + 1
+        finger_overlap_col[h] = dict(frames=fo_frames, worst_mm=fo_worst_mm, worst_f30=fo_worst_f30)
+        aok_false = int((~np.asarray(m[f'{h}_arm_ok'], dtype=bool)).sum()) if f'{h}_arm_ok' in m.files else 0
+        arm_ik_col[h] = dict(
+            arm_ok_false_frames=aok_false,
+            elbow_ge_168_frames=elbow_kin[h]['frames_ge_168'],
+            elbow_ge_177_frames=elbow_kin[h]['frames_ge_177'],
+            worst_ang_deg=elbow_kin[h]['ang_max_deg'],
+            worst_ang_f30=elbow_kin[h]['worst_ang_f30'],
+        )
+        if f'{h}_lap_penetration' in m.files:
+            lp = np.asarray(m[f'{h}_lap_penetration'], dtype=np.float64)
+            lp_mask = np.isfinite(lp) & (lp > 0.001)
+            lap_pen_col[h] = dict(
+                frames=int(lp_mask.sum()),
+                max_mm=round(float(np.max(lp)) * 1000.0, 2) if len(lp) else 0.0,
+            )
+        else:
+            lap_pen_col[h] = dict(frames=0, max_mm=0.0)
+
+    es_raw = (rep.get('motion') or {}).get('elbow_swing') or rep.get('elbow_swing') or {}
+    elbow_swing_col = {}
+    if isinstance(es_raw, dict):
+        for h in ('L', 'R'):
+            hd_es = es_raw.get(h, {})
+            if isinstance(hd_es, dict):
+                elbow_swing_col[h] = dict(
+                    blocked=int(hd_es.get('blocked', 0)),
+                    stretch=int(hd_es.get('stretch', 0)),
+                )
 
     pc_bed = rig.data.get('piano_clearance') or {}
     bed_front_y = float(pc_bed['front_y']) if 'front_y' in pc_bed else None
     bed_bottom_z = float(pc_bed['bottom_z']) if 'bottom_z' in pc_bed else None
     key_mech = _audit_key_mechanics(kd, dt, times, kp_idx, pl['notes'], intro_s)
+    # Pre-index all note onsets per pitch across both hands so rapid same-key re-strikes
+    # clamp the key-bottom search window cleanly.
+    starts_by_pitch: dict[int, list[float]] = {}
+    for rn in pl['notes']:
+        starts_by_pitch.setdefault(int(rn['pitch']), []).append(float(rn['start']) + intro_s)
+    for plist in starts_by_pitch.values():
+        plist.sort()
     hands_out = {}
 
     for h in ('L', 'R'):
@@ -283,7 +503,7 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
 
         hnotes = sorted([n for n in pl['notes'] if n['hand'] == h], key=lambda r: (r['start'], r['pitch']))
         if not hnotes:
-            hands_out[h] = dict(n_notes=0)
+            hands_out[h] = dict(n_notes=0, elbow=elbow_kin[h])
             continue
 
         k_first = int(np.clip(np.searchsorted(times, hnotes[0]['start'] + intro_s, side='left'), 0, T - 1))
@@ -295,10 +515,12 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
         heavy_pen = []
         sloppy_ids = set()
         staggers = []
-        # Pillar 3 strike biomechanics strata
+        # Pillar 3/4 strike biomechanics & slow-touch strata
         str_pip_yield = {'strong_arched': [], 'weak_arched': [], 'flat_extended': []}
         str_roll_assist = {'d23': [], 'd45': [], 'd1': []}
         str_z_drop = {'strong_arched': [], 'weak_arched': [], 'flat_extended': []}
+        slow_d_lift, slow_d_pip, slow_d_wz, slow_d_pit = [], [], [], []
+        h_starts = [float(rn['start']) for rn in hnotes]
 
         act_mask = np.zeros((T, 5), dtype=bool)
         note_cx_series = np.full(T, np.nan, dtype=np.float64)
@@ -311,7 +533,12 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
             t_rel_plan = float(n.get('key_release', n['physical_release'])) + intro_s
 
             if p in kp_idx:
-                k_st, stag_ms = _find_actual_key_bottom_frame(kd[:, kp_idx[p]], times, t_plan)
+                plist_p = starts_by_pitch.get(p, ())
+                nxt_idx = int(np.searchsorted(plist_p, t_plan + 0.015, side='right')) if plist_p else 0
+                t_next_sp = plist_p[nxt_idx] if nxt_idx < len(plist_p) else None
+                k_st, stag_ms = _find_actual_key_bottom_frame(
+                    kd[:, kp_idx[p]], times, t_plan, t_next_same_pitch=t_next_sp,
+                )
             else:
                 k_st = int(np.clip(np.searchsorted(times, t_plan, side='left') + 1, 0, T - 1))
                 stag_ms = 0.0
@@ -385,6 +612,17 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
             else:
                 str_roll_assist['d1'].append(roll_out_deg)
 
+            # Slow-touch kinematics (IOI >= 0.40 s, long fingers)
+            if di > 0:
+                ioi_p = (h_starts[idx_n] - h_starts[idx_n - 1]) if idx_n > 0 else 9.9
+                ioi_n = (h_starts[idx_n + 1] - h_starts[idx_n]) if idx_n + 1 < len(h_starts) else 9.9
+                if min(ioi_p, ioi_n) >= 0.40:
+                    k_t0 = max(0, int(np.searchsorted(times, t_touch_plan, side='left')) - 2)
+                    slow_d_lift.append(float(Q[k_st, di, 1] - Q[k_t0, di, 1]))
+                    slow_d_pip.append(float(Q[k_st, di, 2] - Q[k_t0, di, 2]))
+                    slow_d_wz.append(float((W6[k_st, 2] - W6[k_t0, 2]) * 1000.0))
+                    slow_d_pit.append(float(W6[k_st, 4] - W6[k_t0, 4]))
+
         # --- Pillar 2: Composure & Economy ("从容度") ---
         Wp = W6[k_first:k_last]
         v_xyz = np.linalg.norm(np.diff(Wp[:, :3], axis=0) / dt, axis=1)
@@ -451,6 +689,31 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
         idle_m[k_last:] = False
         idle_mcp_p95 = float(np.percentile(dq[:, :, 1][idle_m], 95)) if np.any(idle_m) else 0.0
         idle_pip_p95 = float(np.percentile(dq[:, :, 2][idle_m], 95)) if np.any(idle_m) else 0.0
+        dq_mcp_play = dq[k_first:max(k_first + 1, min(len(dq), k_last)), 1:, 1]
+        mcp_vel_p99 = float(np.percentile(dq_mcp_play, 99)) if dq_mcp_play.size else 0.0
+        mcp_vel_max = float(np.max(dq_mcp_play)) if dq_mcp_play.size else 0.0
+        idle_long_m = ~act_mask[k_first:k_last, 1:]
+        q_mcp_long = Q[k_first:k_last, 1:, 1]
+        idle_mcp_over_2deg_pct = 100.0 * float(np.mean(q_mcp_long[idle_long_m] > 2.0)) if np.any(idle_long_m) else 0.0
+        # Wrist ulnar deviation, roll wall-clip, and pitch floor-clip during playing span
+        from performer.livelier_faster_rewrite.config import PLAY_PITCH_FLOOR_DEG, PLAY_ROLL_OUTWARD_DEG
+        if f'{h}_arm_world' in m.files:
+            el_p = np.asarray(m[f'{h}_arm_world'], dtype=np.float64)[k_first:k_last, 1, :]
+            fx_p = Wp[:, 0] - el_p[:, 0]
+            fy_p = Wp[:, 1] - el_p[:, 1]
+            valid_fa = fy_p > 0.03
+            if np.any(valid_fa):
+                fyaw_p = np.degrees(np.arctan2(fx_p[valid_fa], fy_p[valid_fa]))
+                udev_p = side * (-(Wp[valid_fa, 3] + fyaw_p))
+                ulnar_dev_p95 = float(np.percentile(udev_p, 95))
+                ulnar_dev_max = float(np.max(udev_p))
+            else:
+                ulnar_dev_p95 = ulnar_dev_max = 0.0
+        else:
+            ulnar_dev_p95 = ulnar_dev_max = 0.0
+        act_any_play = np.any(act_mask[k_first:k_last], axis=1)
+        roll_wall_pct = 100.0 * float(np.mean((side * Wp[:, 5]) >= (PLAY_ROLL_OUTWARD_DEG - 0.3))) if len(Wp) else 0.0
+        pit_floor_pct = 100.0 * float(np.mean(Wp[act_any_play, 4] <= (PLAY_PITCH_FLOOR_DEG + 0.3))) if np.any(act_any_play) else 0.0
 
         # --- Pillar 4: Opening Smoothness ("起手式顺滑度") ---
         w_spd_all = np.linalg.norm(np.diff(W6[:, :3], axis=0) / dt, axis=1)
@@ -537,6 +800,7 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
 
         hands_out[h] = dict(
             n_notes=n_tot,
+            elbow=elbow_kin[h],
             sloppy=dict(
                 wrong_key_count=len(wrong_key),
                 wrong_key_pct=round(100.0 * len(wrong_key) / n_tot, 2),
@@ -575,6 +839,13 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
                 wrist_jerk_p95=round(float(np.percentile(j_xyz, 95)), 1),
                 idle_mcp_vel_p95=round(idle_mcp_p95, 1),
                 idle_pip_vel_p95=round(idle_pip_p95, 1),
+                ulnar_dev_p95_deg=round(ulnar_dev_p95, 2),
+                ulnar_dev_max_deg=round(ulnar_dev_max, 2),
+                roll_wall_pct=round(roll_wall_pct, 2),
+                pit_floor_pct=round(pit_floor_pct, 2),
+                mcp_vel_p99=round(mcp_vel_p99, 1),
+                mcp_vel_max=round(mcp_vel_max, 1),
+                idle_mcp_over_2deg_pct=round(idle_mcp_over_2deg_pct, 2),
                 top_thrash=sorted(thrash_windows, key=lambda x: x[3], reverse=True)[:4],
             ),
             strength_curvature=dict(
@@ -596,6 +867,13 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
                     weak_arched=len(str_pip_yield['weak_arched']),
                     flat_extended=len(str_pip_yield['flat_extended']),
                 ),
+                slow_touch=dict(
+                    n_slow=len(slow_d_lift),
+                    d_lift_med_deg=round(float(np.median(slow_d_lift)), 2) if slow_d_lift else 0.0,
+                    d_pip_med_deg=round(float(np.median(slow_d_pip)), 2) if slow_d_pip else 0.0,
+                    d_wz_med_mm=round(float(np.median(slow_d_wz)), 2) if slow_d_wz else 0.0,
+                    d_pit_med_deg=round(float(np.median(slow_d_pit)), 2) if slow_d_pit else 0.0,
+                ),
             ),
             opening=dict(
                 pure_intro_w_jerk_max=round(pure_intro_wj, 1),
@@ -609,58 +887,105 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
             ),
         )
 
-    return dict(
+    collisions = dict(
+        forearms=forearms_col,
+        hands=hands_col,
+        finger_overlap=finger_overlap_col,
+        arm_ik=arm_ik_col,
+        lap_penetration=lap_pen_col,
+        elbow_swing=elbow_swing_col,
+    )
+    res = dict(
         run=run_dir.name,
         omitted=int(rep['listening']['omitted']),
         source_notes=int(rep['listening']['source_notes']),
         hands_touch_frames=hands_touch_frames,
+        collisions=collisions,
         key_mechanics=key_mech,
         hands=hands_out,
     )
+    res['verdict_info'] = evaluate_verdict(res)
+    res['verdict'] = res['verdict_info']['verdict']
+    return res
 
 
 def print_report(res: dict) -> None:
     km = res['key_mechanics']
+    col = res['collisions']
+    vi = res['verdict_info']
+    fa = col['forearms']
+    ha = col['hands']
     print(f"\n================================================================================")
-    print(f"MOTION QUALITY AUDIT: {res['run']}  (omitted={res['omitted']}/{res['source_notes']} | hands_touch={res['hands_touch_frames']} fr)")
-    print(f"  [KEY DAMPING] down_v_bot/v_pk={km['down_bottom_v_ratio_med']:.3f} | depth p10..p90={km['down_depth_p10_mm']:.2f}..{km['down_depth_p90_mm']:.2f} mm (spread={km['down_depth_spread_mm']:.2f} mm) | loud-soft={km['loud_minus_soft_mm']:+.2f} mm ({km['soft_peak_mm']:.2f} vs {km['loud_peak_mm']:.2f})")
-    print(f"                return_dur_med={km['return_dur_med_ms']:.1f} ms | return_asym={km['return_asymmetry_med']:.3f} | AV lag (+=LATE): 80%={km['av_escapement80_lag_med_ms']:+.1f} (p90 {km['av_escapement80_lag_p90_ms']:+.1f}) ms | peak={km['av_peak_lag_med_ms']:+.1f} (p90 {km['av_peak_lag_p90_ms']:+.1f}) ms")
+    print(f"MOTION QUALITY AUDIT: {res['run']}  (omitted={res['omitted']}/{res['source_notes']} | VERDICT={vi['verdict']})")
+    print(f"  [0. HARD COLLISIONS & BODY INTEGRITY]")
+    print(f"      forearms_gap<0: {fa['frames']} fr (worst {fa['worst_mm']:.1f} mm) | episodes(f30_s,f30_e,ms,mm)={fa['episodes']}")
+    print(f"      hands_gap<0:    {ha['frames']} fr (worst {ha['worst_mm']:.1f} mm) | episodes(f30_s,f30_e,ms,mm)={ha['episodes']}")
+    for h in ('L', 'R'):
+        fo = col['finger_overlap'][h]
+        ik = col['arm_ik'][h]
+        lp = col['lap_penetration'][h]
+        es = col.get('elbow_swing', {}).get(h, {})
+        es_str = f" | elbow_swing blocked={es['blocked']}, stretch={es['stretch']}" if es else ''
+        print(f"      [{h}] finger_overlap={fo['frames']} fr (worst {fo['worst_mm']:.1f} mm @ f30={fo['worst_f30']}) | arm_ok=False: {ik['arm_ok_false_frames']} fr | elbow>=168/177: {ik['elbow_ge_168_frames']}/{ik['elbow_ge_177_frames']} fr (max {ik['worst_ang_deg']} deg @ f30={ik['worst_ang_f30']}) | lap_pen={lp['frames']} fr (max {lp['max_mm']:.1f} mm){es_str}")
+
     for h in ('L', 'R'):
         hd = res['hands'][h]
+        el = hd['elbow']
+        print(f"\n  [{h}] n={hd['n_notes']}")
+        print(f"    1. ELBOW FLEXION & VELOCITY ('小臂和大臂夹角变化率'): ang min/p50/p95/max={el['ang_min_deg']}/{el['ang_p50_deg']}/{el['ang_p95_deg']}/{el['ang_max_deg']} deg (>=165/177: {el['frames_ge_165']}/{el['frames_ge_177']} fr)")
+        print(f"       |d(ang)/dt| p50/p95/p99/max={el['vel_p50_deg_s']}/{el['vel_p95_deg_s']}/{el['vel_p99_deg_s']}/{el['vel_max_deg_s']} deg/s | >180: {el['pct_over_180_deg_s']:.2f}% | >250: {el['pct_over_250_deg_s']:.2f}% | |d2/dt2| p99={el['acc_p99_deg_s2']:.0f} deg/s2")
+        if el['top_peaks']:
+            print(f"       top elbow peaks (f30,t,ang,vel): {el['top_peaks']}")
         if hd['n_notes'] == 0:
             continue
         sl = hd['sloppy']
         cp = hd['composure']
         sc = hd['strength_curvature']
         op = hd['opening']
-        print(f"\n  [{h}] n={hd['n_notes']}")
-        print(f"    1. SLOPPY ('乱弹'): wrong_key={sl['wrong_key_count']} ({sl['wrong_key_pct']:.2f}%) | ghost_air={sl['ghost_air_count']} ({sl['ghost_air_pct']:.2f}%) | heavy_pen(>5mm)={sl['heavy_pen_count']} ({sl['heavy_pen_pct']:.2f}%) | ANY={sl['any_sloppy_pct']:.2f}%")
+        print(f"    2. SLOPPY ('乱弹'): wrong_key={sl['wrong_key_count']} ({sl['wrong_key_pct']:.2f}%) | ghost_air={sl['ghost_air_count']} ({sl['ghost_air_pct']:.2f}%) | heavy_pen(>5mm)={sl['heavy_pen_count']} ({sl['heavy_pen_pct']:.2f}%) | ANY={sl['any_sloppy_pct']:.2f}%")
         print(f"       ce p95/p99/max={sl['ce_p95_mm']}/{sl['ce_p99_mm']}/{sl['ce_max_mm']} mm | pen>3mm={sl['pen_over_3mm_frames']} fr (max={sl['pen_max_mm']} mm) | rolled={sl['rolled_notes_pct']}% (p95_stag={sl['roll_stagger_p95_ms']} ms)")
         if sl['top_offenders']:
             print(f"       top offenders (f30,t,d,p,dx,dy,dz,ce,pen): {sl['top_offenders'][:5]}")
-        print(f"    2. COMPOSURE ('从容度'): wrist_spd p50/p95/p99={cp['wrist_spd_p50']}/{cp['wrist_spd_p95']}/{cp['wrist_spd_p99']} m/s | frantic(>0.85)={cp['frantic_pct']:.2f}% | thrash_1s={cp['thrash_1s_windows']} ({cp['thrash_rate_pct']}%, max={cp['thrash_max_osc_mm']:.0f} mm) | econ_ratio={cp['wrist_economy_ratio']}")
+        print(f"    3. COMPOSURE ('从容度'): wrist_spd p50/p95/p99={cp['wrist_spd_p50']}/{cp['wrist_spd_p95']}/{cp['wrist_spd_p99']} m/s | frantic(>0.85)={cp['frantic_pct']:.2f}% | thrash_1s={cp['thrash_1s_windows']} ({cp['thrash_rate_pct']}%, max={cp['thrash_max_osc_mm']:.0f} mm) | econ_ratio={cp['wrist_economy_ratio']}")
         print(f"       loops & osc: y_saw={cp['y_saw_windows']} (max {cp['max_y_osc_mm']:.0f}mm) | z_pump={cp['z_pump_windows']} (max {cp['max_z_osc_mm']:.0f}mm) | xz_loops={cp['xz_loop_windows']} | xy_loops={cp['xy_loop_windows']}")
         print(f"       rot_vel p95 (yaw/pit/rol)={cp['yaw_vel_p95']}/{cp['pitch_vel_p95']}/{cp['roll_vel_p95']} deg/s | idle_vel p95 (mcp/pip)={cp['idle_mcp_vel_p95']}/{cp['idle_pip_vel_p95']} deg/s | w_jerk_p95={cp['wrist_jerk_p95']} m/s3")
-        print(f"    3. STRENGTH x CURVATURE: pip_yield strong_arch={sc['pip_yield_strong_arched_deg']:+.2f} deg | weak_arch={sc['pip_yield_weak_arched_deg']:+.2f} deg (sep={sc['yield_weak_minus_strong_deg']:+.2f}) | flat={sc['pip_yield_flat_extended_deg']:+.2f} deg (sep={sc['yield_flat_minus_strong_deg']:+.2f})")
-        print(f"       roll_posture d1/d23/d45={sc['roll_posture_d1_deg']:+.2f}/{sc['roll_assist_d23_deg']:+.2f}/{sc['roll_assist_d45_deg']:+.2f} deg (d45-d23={sc['roll_assist_sep_deg']:+.2f}, d45-d1={sc['roll_outer_minus_thumb_deg']:+.2f}) | z_drop sa/wa/fl={sc['z_drop_strong_arched_mm']:+.2f}/{sc['z_drop_weak_arched_mm']:+.2f}/{sc['z_drop_flat_extended_mm']:+.2f} mm")
-        print(f"    4. OPENING: pure_intro w_jerk={op['pure_intro_w_jerk_max']} m/s3 | handoff={op['handoff_w_jerk_max']} m/s3 | q_jerk={op['pure_intro_q_jerk_max']:.0f} | thigh_clip={op['intro_thigh_clip_frames']} fr ({op['intro_thigh_clip_max_mm']}mm) | keybed_clip={op['intro_keybed_clip_frames']} fr ({op['intro_keybed_clip_max_mm']}mm) | land_pen={op['intro_land_pen_max_mm']}mm")
+        print(f"       visual_realism: ulnar_dev p95/max={cp['ulnar_dev_p95_deg']:.1f}/{cp['ulnar_dev_max_deg']:.1f} deg | roll_wall={cp['roll_wall_pct']:.2f}% | pit_floor={cp['pit_floor_pct']:.2f}% | mcp_vel p99/max={cp['mcp_vel_p99']:.0f}/{cp['mcp_vel_max']:.0f} deg/s | idle_mcp>2deg={cp['idle_mcp_over_2deg_pct']:.2f}%")
+        st = sc.get('slow_touch', {})
+        print(f"    4. STRENGTH x CURVATURE & OPENING: pip_yield strong={sc['pip_yield_strong_arched_deg']:+.2f} | weak={sc['pip_yield_weak_arched_deg']:+.2f} | flat={sc['pip_yield_flat_extended_deg']:+.2f} deg | roll d1/d23/d45={sc['roll_posture_d1_deg']:+.2f}/{sc['roll_assist_d23_deg']:+.2f}/{sc['roll_assist_d45_deg']:+.2f} deg")
+        if st.get('n_slow', 0) > 0:
+            print(f"       slow_touch (IOI>=0.4s, n={st['n_slow']}): d_lift={st['d_lift_med_deg']:+.2f} deg | d_pip={st['d_pip_med_deg']:+.2f} deg | d_wz={st['d_wz_med_mm']:+.2f} mm | d_pit={st['d_pit_med_deg']:+.2f} deg")
+        print(f"       opening: pure_intro w_jerk={op['pure_intro_w_jerk_max']} | handoff={op['handoff_w_jerk_max']} | thigh_clip={op['intro_thigh_clip_frames']} fr ({op['intro_thigh_clip_max_mm']}mm) | keybed_clip={op['intro_keybed_clip_frames']} fr ({op['intro_keybed_clip_max_mm']}mm) | land_pen={op['intro_land_pen_max_mm']}mm")
+
+    print(f"\n  [KEY MECHANICS] down_v_bot/v_pk={km['down_bottom_v_ratio_med']:.3f} | depth p10..p90={km['down_depth_p10_mm']:.2f}..{km['down_depth_p90_mm']:.2f} mm (spread={km['down_depth_spread_mm']:.2f} mm) | loud-soft={km['loud_minus_soft_mm']:+.2f} mm | return={km['return_dur_med_ms']:.1f} ms | AV lag 80%={km['av_escapement80_lag_med_ms']:+.1f} ms")
+    if vi['verdict'] == 'PASS':
+        print(f"  >>> VERDICT: PASS (0 hard gate breaches) <<<")
+    else:
+        print(f"  >>> VERDICT: FAIL ({len(vi['breaches'])} hard gate breaches): <<<")
+        for b in vi['breaches']:
+            print(f"      - {b}")
 
 
 def main():
-    ap = argparse.ArgumentParser(description='Upgraded 4-pillar quantitative piano motion quality audit.')
+    ap = argparse.ArgumentParser(description='5-pillar quantitative visual & physical piano motion quality audit.')
     ap.add_argument('runs', nargs='+', help='One or more solved run directories containing motion.npz, plan.json, report.json')
+    ap.add_argument('--strict', action='store_true', help='Exit with non-zero status code (1) if any run returns FAIL')
     ap.add_argument('--json', dest='json_out', default=None, help='Optional path to dump structured JSON results')
     args = ap.parse_args()
 
     rig_cache = {}
     results = []
+    any_fail = False
     for r in args.runs:
         res = audit_run(Path(r), rig_cache=rig_cache)
         results.append(res)
         print_report(res)
+        if res['verdict'] != 'PASS':
+            any_fail = True
 
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding='utf-8')
+    if args.strict and any_fail:
+        sys.exit(1)
 
 
 if __name__ == '__main__':

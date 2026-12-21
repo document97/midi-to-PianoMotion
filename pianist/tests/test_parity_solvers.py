@@ -164,7 +164,7 @@ class TestOptionalRigParity(unittest.TestCase):
         geom = V2HandGeometry(self.rig, 'R')
         times = np.arange(0.0, 4.0, 1.0 / 60.0, dtype=np.float64)
         r_notes = [
-            dict(pitch=96, touch=0.10, start=0.13, release=0.55, finger=5, velocity=90, score_end=0.55),
+            dict(pitch=70, touch=0.10, start=0.13, release=0.55, finger=1, velocity=90, score_end=0.55),
             dict(pitch=70, touch=3.20, start=3.24, release=3.50, finger=1, velocity=80, score_end=3.50),
         ]
         l_notes = [
@@ -373,7 +373,7 @@ class TestOptionalRigParity(unittest.TestCase):
             r_lo_play=-cfg.PLAY_ROLL_INWARD_DEG, r_hi_play=cfg.PLAY_ROLL_OUTWARD_DEG,
             nw_y=float(nw[1]), white_top=float(geom.white_top_z), side=geom.side,
             has_sh=True, has_el=True, r_soft_lim=0.92 * float(self.rig.arms['R'].l1 + self.rig.arms['R'].l2),
-            other_rad=cap_rad, has_other=False, cap_rad=cap_rad, cap_tip_len=cap_tip_len,
+            other_rad=cap_rad, has_other=False, has_other_el=False, cap_rad=cap_rad, cap_tip_len=cap_tip_len,
             web_rest=pk['web_rest'], web_slope=pk['web_slope'], web_wsign=pk['web_wsign'],
         )
         wts_pack = Coupled26Weights(
@@ -405,7 +405,7 @@ class TestOptionalRigParity(unittest.TestCase):
             sh_arr=np.broadcast_to(self.rig.arms['R'].pre_upper_world[:3, 3], (T, 3)).copy(),
             el_arr=np.broadcast_to(self.rig.arms['R'].pre_upper_world[:3, 3] + np.array([0.05, -0.1, -0.25]), (T, 3)).copy(),
             other_w=np.zeros((T, 6)), other_joints=np.zeros((T, 5, 4, 3)),
-            lam_hit=lam_hit,
+            other_el=np.zeros((T, 3)), lam_hit=lam_hit,
             w_pref_boost=w_pref_boost,
             w_damp_scale=w_damp_scale,
         )
@@ -514,7 +514,7 @@ class TestOptionalRigParity(unittest.TestCase):
             r_lo_play=-cfg.PLAY_ROLL_INWARD_DEG, r_hi_play=cfg.PLAY_ROLL_OUTWARD_DEG,
             nw_y=float(nw[1]), white_top=float(geom.white_top_z), side=geom.side,
             has_sh=True, has_el=True, r_soft_lim=0.92 * float(self.rig.arms['R'].l1 + self.rig.arms['R'].l2),
-            other_rad=cap_rad, has_other=True, cap_rad=cap_rad, cap_tip_len=cap_tip_len,
+            other_rad=cap_rad, has_other=True, has_other_el=True, cap_rad=cap_rad, cap_tip_len=cap_tip_len,
             web_rest=pk['web_rest'], web_slope=pk['web_slope'], web_wsign=pk['web_wsign'],
         )
         wts_pack = Coupled26Weights(
@@ -542,7 +542,7 @@ class TestOptionalRigParity(unittest.TestCase):
             sh_arr=np.broadcast_to(self.rig.arms['R'].pre_upper_world[:3, 3], (T, 3)).copy(),
             el_arr=np.broadcast_to(self.rig.arms['R'].pre_upper_world[:3, 3] + np.array([0.05, -0.1, -0.25]), (T, 3)).copy(),
             other_w=other_w, other_joints=other_joints,
-            lam_hit=np.zeros((T, 5, 3)),
+            other_el=np.broadcast_to(np.array([-0.15, -0.25, 0.78]), (T, 3)).copy(), lam_hit=np.zeros((T, 5, 3)),
             w_pref_boost=np.ones((T, 6)),
             w_damp_scale=np.ones(T),
         )

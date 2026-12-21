@@ -231,6 +231,7 @@ def _apply_expression_overlay(
     vault_active = np.zeros(T, dtype=np.float64)
     singing_active = np.zeros(T, dtype=np.float64)
     fast_active = np.zeros(T, dtype=np.float64)
+    slow_active = np.zeros(T, dtype=np.float64)
     flick_q_w = np.zeros((T, 5), dtype=np.float64)
     flick_q_tgt = np.zeros((T, 5, 4), dtype=np.float64)
 
@@ -262,6 +263,7 @@ def _apply_expression_overlay(
             eff_fast = cur['eff_fast']
             is_chord = cur['is_chord']
             loud_c = cur['loud']
+            s_slow_c = float(_smoothstep((cur['ioi_loc'] - 0.24) / 0.22)) * (1.0 - 0.7 * w_bal)
 
             kc0 = int(np.searchsorted(times, cur['touch'], side='left'))
             kc1 = int(np.searchsorted(times, max(cur['release'], cur['start'] + 0.08), side='right'))
@@ -275,6 +277,8 @@ def _apply_expression_overlay(
                     singing_active[kc0:kc1] = np.maximum(singing_active[kc0:kc1], w_sng)
                 if eff_fast > 0.12:
                     fast_active[kc0:kc1] = np.maximum(fast_active[kc0:kc1], eff_fast)
+                if s_slow_c > 0.05:
+                    slow_active[kc0:kc1] = np.maximum(slow_active[kc0:kc1], s_slow_c)
 
             if use_climax and musical_intent is not None:
                 me_c = float(macro_e[min(T - 1, max(0, kc0))])
@@ -302,9 +306,10 @@ def _apply_expression_overlay(
                 damp_floor_c = IMPACT_DAMP_FLOOR
 
             did_heavy_drop = False
-            if allow_drop:
+            use_slow_sink = (s_slow_c >= 0.35) and (not is_heavy_c) and ((cur['start'] - last_drop_t) >= 0.18)
+            if allow_drop and (not use_slow_sink):
                 sec_drop_mult = (1.0 - 0.45 * quiet_c) * (1.0 + 0.42 * climax_c)
-                eff_force = max(0.0, min(1.45, (acc_c ** 0.88) * (1.0 - 0.88 * w_car) * drop_sc * flow_att * sec_drop_mult))
+                eff_force = max(0.0, min(1.20, (acc_c ** 0.88) * (1.0 - 0.35 * w_car) * drop_sc * flow_att * sec_drop_mult))
                 if is_chord:
                     drop_m = ACCENT_CHORD_DROP_M[0] + (ACCENT_CHORD_DROP_M[1] - ACCENT_CHORD_DROP_M[0]) * eff_force
                     pit_d = ACCENT_PITCH_CUSHION_DEG[0] + (ACCENT_PITCH_CUSHION_DEG[1] - ACCENT_PITCH_CUSHION_DEG[0]) * eff_force
@@ -357,24 +362,47 @@ def _apply_expression_overlay(
                             dy_dyn[k] -= 0.00020 * dp_drop * (1.0 - 0.45 * float(w_flat_arr[k]))
                             if env_c > 0.05 or env_r > 0.08:
                                 rest_moving[k] = True
-            elif w_car >= 0.35 and eff_fast < 0.30 and cur['ioi_loc'] >= 0.32 and (cur['start'] - last_drop_t) >= 0.24:
+            if (not did_heavy_drop) and s_slow_c >= 0.15 and (cur['start'] - last_drop_t) >= 0.18:
+                # Dedicated slow lyrical sink-cushion-breathe wrist envelope:
+                # Arm weight sinks smoothly into the keybed (-4.5..-9.0 mm Z, +2.6..+5.2 deg pitch, +2.5 mm Y forward)
+                # followed by a gentle breath recovery on longer holds (>= 0.35 s).
                 hold_c = max(0.0, cur['release'] - cur['start'])
-                if hold_c >= 0.18:
-                    kb0 = int(np.searchsorted(times, cur['start'] + 0.04, side='left'))
-                    kb1 = int(np.searchsorted(times, min(cur['release'], cur['start'] + 0.52), side='right'))
-                    span_c = max(0.18, min(hold_c, 0.48))
-                    amp_c = min(1.0, w_car) * (1.0 - 0.75 * eff_fast) * cur['dip_keep']
-                    for k in range(max(0, kb0), min(T, kb1)):
-                        if not active_any[k]:
-                            continue
-                        wf_c = 1.0 - 0.75 * float(w_flat_arr[k])
-                        if wf_c > 0.20:
-                            u_c = max(0.0, min(1.0, (float(times[k]) - (cur['start'] + 0.04)) / span_c))
-                            sw_c = (math.sin(math.pi * u_c) ** 1.35) * amp_c * wf_c
-                            dz_dyn[k] += 0.0028 * sw_c
-                            dp_dyn[k] -= 2.6 * sw_c
-                            if sw_c > 0.12:
-                                rest_moving[k] = True
+                drop_s = (0.0048 + 0.0045 * loud_c) * s_slow_c * cur['dip_keep']
+                pit_s = (4.8 + 3.2 * loud_c) * s_slow_c * cur['dip_keep']
+                dy_s = 0.0028 * s_slow_c * cur['dip_keep']
+                did_heavy_drop = True
+                last_drop_t = cur['start']
+                t_ev = cur['start']
+                tau_s = 0.075
+                ks0 = int(np.searchsorted(times, cur['touch'], side='left'))
+                ks1 = int(np.searchsorted(times, min(cur['release'] + 0.05, t_ev + 0.56), side='right'))
+                breathe_sc = float(_smoothstep((hold_c - 0.28) / 0.22))
+                for k in range(max(0, ks0), min(T, ks1)):
+                    if leap_w[k] > 0.25 or not active_any[k]:
+                        continue
+                    tm = float(times[k])
+                    s_t = tm - (t_ev - 0.025)
+                    if s_t <= 0.0:
+                        continue
+                    u_s = s_t / tau_s
+                    env_s = (u_s ** 1.50) * math.exp(1.50 * (1.0 - u_s))
+                    wf_att = 1.0 - 0.18 * float(w_flat_arr[k])
+                    dz_s = -drop_s * wf_att * env_s
+                    dp_s = +pit_s * wf_att * env_s
+                    dy_k = +dy_s * wf_att * env_s
+                    s_b = tm - (t_ev + 0.18)
+                    if s_b > 0.0 and breathe_sc > 0.10:
+                        u_b = s_b / 0.15
+                        env_b = (u_b ** 1.50) * math.exp(1.50 * (1.0 - u_b)) * breathe_sc
+                        dz_s += (0.0030 + 0.0020 * loud_c) * s_slow_c * wf_att * env_b
+                        dp_s -= (1.5 + 1.0 * loud_c) * s_slow_c * wf_att * env_b
+                    dz_dyn[k] += dz_s
+                    dp_dyn[k] += dp_s
+                    dy_dyn[k] += dy_k
+                    if env_s > 0.06:
+                        w_pref_boost[k, 2] = max(w_pref_boost[k, 2], 1.0 + 1.50 * s_slow_c * env_s)
+                        w_pref_boost[k, 4] = max(w_pref_boost[k, 4], 1.0 + 2.40 * s_slow_c * env_s)
+                        rest_moving[k] = True
 
             # Per-note tactile keystroke micro-impulse for flowing/running passages:
             # Gives each pressed note a small, crisp wrist-weight micro-vibration & pitch yield
@@ -396,8 +424,8 @@ def _apply_expression_overlay(
                         u_m = s_m / tau_m
                         env_m = (u_m ** 1.85) * math.exp(1.85 * (1.0 - u_m))
                         wf_att = 1.0 - 0.16 * float(w_flat_arr[k])
-                        dz_dyn[k] -= 0.0017 * micro_amp * wf_att * env_m
-                        dp_dyn[k] += 2.6 * micro_amp * wf_att * env_m
+                        dz_dyn[k] -= 0.0011 * micro_amp * wf_att * env_m
+                        dp_dyn[k] += 1.6 * micro_amp * wf_att * env_m
                         if env_m > 0.10:
                             ds_m = 1.0 - 0.20 * micro_amp * env_m
                             if ds_m < w_damp_scale[k]:
@@ -449,15 +477,15 @@ def _apply_expression_overlay(
                     if bell > 0.20:
                         rest_moving[k] = True
 
-        # C. Two-tier quick outer reach ("轻挑")
+        # C. Two-tier quick outer reach ("轻挑"): zero pre-touch outward wrist flare; tiny post-release trail only
         if quick_reaches:
             for ev in quick_reaches:
                 s = float(ev.strength)
                 is_t1 = (ev.tier == 1)
                 tau_r = 0.14 if is_t1 else 0.095
                 tau_f = 0.18 if is_t1 else 0.130
-                dyaw_amp = -side * (4.2 if is_t1 else 2.5) * s
-                dx_amp = -side * (0.0065 if is_t1 else 0.0035) * s
+                dyaw_trail = -side * (2.0 if is_t1 else 1.2) * s
+                dx_amp = -side * (0.0050 if is_t1 else 0.0025) * s
                 k0 = int(np.searchsorted(times, float(ev.touch) - 2.8 * tau_r, side='left'))
                 k1 = int(np.searchsorted(times, float(ev.release) + 2.8 * tau_f, side='right'))
                 for k in range(max(0, k0), min(T, k1)):
@@ -468,15 +496,18 @@ def _apply_expression_overlay(
                         b = 1.0
                     else:
                         b = math.exp(-0.5 * ((tm - float(ev.release)) / tau_f) ** 2)
-                    yb = dyaw_amp * b
-                    if abs(yb) > abs(yaw_bias[k]):
-                        yaw_bias[k] = yb
+                    # Zero pre-touch yaw flare; optional tiny post-release follow-through trail only
+                    if tm > float(ev.release):
+                        b_trail = math.exp(-0.5 * ((tm - float(ev.release)) / tau_f) ** 2) * float(_smoothstep((tm - float(ev.release)) / 0.030))
+                        yb = dyaw_trail * b_trail
+                        if abs(yb) > abs(yaw_bias[k]):
+                            yaw_bias[k] = yb
                     dx_b = dx_amp * b * (1.0 - leap_w[k])
                     if abs(dx_b) > abs(dx_dyn[k]):
                         dx_dyn[k] = dx_b
                     if b > 0.20:
                         rest_moving[k] = True
-                    blend_q = min(0.35, b * s * (0.35 if is_t1 else 0.22))
+                    blend_q = min(0.28, b * s * (0.28 if is_t1 else 0.18))
                     if blend_q > 0.02:
                         tgt_map = ORCHID4_FREE if ev.digit == 4 else FLICK5_FREE
                         for fd, q_tgt in tgt_map.items():
@@ -484,10 +515,8 @@ def _apply_expression_overlay(
                             if act_pitches[k, di_f] >= 21:
                                 continue
                             qt = q_tgt.copy()
-                            if ev.digit == 4 and fd == 5:
-                                qt[0] = -side * abs(float(qt[0]))
-                            if di_f > 0 and qt[1] > -3.5:
-                                qt[1] = -3.5
+                            if di_f > 0 and qt[1] > -4.5:
+                                qt[1] = -4.5
                             if blend_q > flick_q_w[k, di_f]:
                                 flick_q_w[k, di_f] = blend_q
                                 flick_q_tgt[k, di_f] = qt
@@ -529,13 +558,13 @@ def _apply_expression_overlay(
             arp_mag = _smoothstep((_gauss_1d(np.abs(vx_wave_sm), dt, 0.22) - 0.032) / 0.090)
             wave_gate = (
                 act_sm * arp_mag * (1.0 - leap_w) * (1.0 - 0.85 * w_flat_arr)
-                * (1.0 - 0.78 * multi_dig_sm) * (1.0 - 0.55 * fast_sm) * (1.0 - lap_arc_w)
+                * (1.0 - 0.78 * multi_dig_sm) * (1.0 - 0.80 * fast_sm) * (1.0 - lap_arc_w)
             )
             if np.any(wave_gate > 0.04):
                 u_crest = np.tanh(-ax_wave / 1.10)
                 u_over = np.tanh(-vx_wave_sm / 0.22)
-                dz_dyn += (0.0072 * u_crest + 0.0052 * u_over) * wave_gate
-                dp_dyn += (-4.6 * u_crest - 3.6 * u_over) * wave_gate
+                dz_dyn += (0.0042 * u_crest + 0.0028 * u_over) * wave_gate
+                dp_dyn += (-2.8 * u_crest - 2.0 * u_over) * wave_gate
                 dr_dyn += (2.4 * np.tanh(vx_wave_sm / 0.22)) * wave_gate
                 w_pref_boost[:, 2] = np.maximum(w_pref_boost[:, 2], 1.0 + 0.45 * wave_gate)
                 w_pref_boost[:, 4] = np.maximum(w_pref_boost[:, 4], 1.0 + 0.50 * wave_gate)
@@ -712,12 +741,12 @@ def _apply_expression_overlay(
             np.clip(w_pref[:, 4], 2.5, PLAY_PITCH_CEIL_DEG - 0.5),
             w_pref[:, 4],
         )
-        r_lo_b, r_hi_b = (-PLAY_ROLL_OUTWARD_DEG, PLAY_ROLL_INWARD_DEG) if side < 0 else (-PLAY_ROLL_INWARD_DEG, PLAY_ROLL_OUTWARD_DEG)
-        dr_inertial = -2.4 * side * np.tanh(vx_w / 0.45)
-        dr_damped = _spring_damper_1d((dr_dyn + dr_inertial) * gate, dt, WRIST_ROLL_OMEGA_N, WRIST_ROLL_ZETA, x_clip=20.0) * gate
+        r_lo_b, r_hi_b = (-(PLAY_ROLL_OUTWARD_DEG - 2.5), PLAY_ROLL_INWARD_DEG) if side < 0 else (-PLAY_ROLL_INWARD_DEG, PLAY_ROLL_OUTWARD_DEG - 2.5)
+        dr_inertial = -1.2 * side * np.tanh(vx_w / 0.45)
+        dr_damped = _spring_damper_1d((dr_dyn + dr_inertial) * gate, dt, WRIST_ROLL_OMEGA_N, WRIST_ROLL_ZETA, x_clip=12.0) * gate
         w_pref[:, 5] = np.clip(w_pref[:, 5] + dr_damped, r_lo_b, r_hi_b)
-        dyaw_inertial = (3.0 * np.tanh(ax_w / 3.5) + 1.8 * np.tanh(vx_w / 0.55)) * gate
-        yaw_bias = _spring_damper_1d(yaw_bias * (1.0 - lap_arc_w) + dyaw_inertial, dt, WRIST_YAW_OMEGA_N, WRIST_YAW_ZETA, x_clip=14.0) * (1.0 - lap_arc_w)
+        dyaw_inertial = (1.05 * np.tanh(ax_w / 3.5) + 0.63 * np.tanh(vx_w / 0.55)) * gate
+        yaw_bias = _spring_damper_1d(yaw_bias * (1.0 - lap_arc_w) + dyaw_inertial, dt, WRIST_YAW_OMEGA_N, WRIST_YAW_ZETA, x_clip=4.5) * (1.0 - lap_arc_w)
         for j_dof in range(6):
             w_pref_boost[:, j_dof] = 1.0 + np.clip(_gauss_1d(w_pref_boost[:, j_dof] - 1.0, dt, 0.030) * gate, 0.0, 1.8)
         w_damp_scale = 1.0 - np.clip(_gauss_1d(1.0 - w_damp_scale, dt, 0.030) * gate, 0.0, 1.0 - IMPACT_DAMP_FLOOR)
@@ -737,6 +766,46 @@ def _apply_expression_overlay(
     thumb_free = (1.0 - np.clip(_gauss_1d(act_bin_p[:, 0], dt, 0.22) * 1.4, 0.0, 1.0)) * (1.0 - lap_arc_w)
     drift_pip_amp = (2.0, 3.2, 3.8, 4.4, 4.8)
     lyrical_env = np.maximum(sng_env, car_env) * (1.0 - 0.65 * fast_env)
+    slow_env = np.clip(_gauss_1d(slow_active, dt, 0.10), 0.0, 1.0) * (1.0 - lap_arc_w)
+
+    # P1 slow-passage finger caress kinematics: gentle pre-touch pad open + active inward PIP/DIP curl
+    slow_open_w = np.zeros((T, 5), dtype=np.float64)
+    slow_caress_pip = np.zeros((T, 5), dtype=np.float64)
+    if cleaned:
+        _loud_of = _make_loudness_fn(cleaned, musical_intent)
+        for rn in cleaned:
+            di_n = int(rn.get('finger', rn.get('digit', 0))) - 1
+            if di_n <= 0:
+                continue
+            t_tch = float(rn['touch'])
+            t_st = float(rn['start'])
+            t_rel = float(rn['release'])
+            k_ref = int(np.clip(np.searchsorted(times, t_st, side='left'), 0, T - 1))
+            s_sl = float(slow_env[k_ref])
+            if s_sl < 0.10:
+                continue
+            loud_n = _loud_of(rn['velocity'])
+            # Pre-touch pad open in dt_next in [0.06, 0.18] s
+            ko0 = int(np.searchsorted(times, t_tch - 0.18, side='left'))
+            ko1 = int(np.searchsorted(times, t_tch - 0.06, side='right'))
+            for k in range(max(0, ko0), min(T, ko1)):
+                if act_pitches[k, di_n] >= 21:
+                    continue
+                dt_nxt = t_tch - float(times[k])
+                u_op = max(0.0, min(1.0, (dt_nxt - 0.06) / 0.12))
+                w_op = s_sl * math.sin(math.pi * u_op)
+                if w_op > slow_open_w[k, di_n]:
+                    slow_open_w[k, di_n] = w_op
+            # Active slow caress flexion during downstroke & hold
+            ka0 = int(np.searchsorted(times, t_tch, side='left'))
+            ka1 = int(np.searchsorted(times, t_rel, side='right'))
+            stroke_dur = max(0.055, (t_st - t_tch) + 0.055)
+            amp_pip = (4.2 + 2.8 * loud_n) * s_sl
+            for k in range(max(0, ka0), min(T, ka1)):
+                u_sk = float(_smoothstep((float(times[k]) - t_tch) / stroke_dur))
+                val_p = amp_pip * u_sk
+                if val_p > slow_caress_pip[k, di_n]:
+                    slow_caress_pip[k, di_n] = val_p
 
     adj_black_env = np.zeros((T, 5), dtype=np.float64)
     for di_b in range(1, 5):
@@ -763,15 +832,17 @@ def _apply_expression_overlay(
         u_eff = np.clip(np.maximum(u_a_all[:, di], 0.72 * preshape_w[:, di]), 0.0, 1.0)
         q_pref[:, di, :] = (1.0 - u_eff[:, None]) * q_idl_di + u_eff[:, None] * q_act_di
 
-        # Smooth C1 hover MCP pre-lift (replaces binary act_bin_p step that caused release catapults!)
+        # Smooth C1 hover MCP pre-lift (suppressed on slow lyrical passages so fingers caress rather than hammer)
         free_hov = (1.0 - u_a_all[:, di]) * hover_weights[:, di]
-        mcp_cock = np.minimum(7.0, 320.0 * hover_heights[:, di]) * free_hov
-        mcp_cap = 9.0 if di == 0 else 4.5
+        mcp_cock = np.minimum(4.5, 220.0 * hover_heights[:, di]) * free_hov * (1.0 - 0.85 * slow_env)
+        mcp_cap = 9.0 if di == 0 else -1.5
         q_pref[:, di, 1] = np.minimum(mcp_cap, q_pref[:, di, 1] + mcp_cock)
         if di > 0:
             hw_d = np.clip(free_hov, 0.0, 1.0)
-            q_pref[:, di, 2] -= 1.8 * hw_d
-            q_pref[:, di, 3] -= 1.2 * hw_d
+            q_pref[:, di, 2] -= 1.8 * hw_d + 3.5 * slow_open_w[:, di]
+            q_pref[:, di, 3] -= 1.2 * hw_d + 2.4 * slow_open_w[:, di]
+            q_pref[:, di, 2] += slow_caress_pip[:, di]
+            q_pref[:, di, 3] += 0.68 * slow_caress_pip[:, di]
 
         fw_d = flick_q_w[:, di]
         if np.any(fw_d > 0.02):
@@ -794,7 +865,7 @@ def _apply_expression_overlay(
                 -7.5 * dig_blk
                 + (4.5 + 3.0 * fast_env) * dig_wht * (1.0 - 0.72 * w_car_m) * (1.0 - w_flat_arr)
             )
-            q_pref[:, di, 1] += 3.0 * dig_blk
+            q_pref[:, di, 1] += 1.5 * dig_blk
             q_pref[:, di, 2] += d_pip_geom
             q_pref[:, di, 3] += 0.68 * d_pip_geom
 
@@ -807,23 +878,14 @@ def _apply_expression_overlay(
             q_pref[:, di, 3] += 0.68 * (d_pip_teno + d_pip_drift)
             q_pref[:, di, 1] += (np.clip(0.22 * dp_teno, -4.5, 2.5) * idl_m) - (1.2 * drift_wave * drift_gate * (1.0 - u_eff))
 
-            # Active-vs-idle finger contrast: smooth sympathetic poise + lyrical outer-finger unfurl
+            # Active-vs-idle finger contrast: calm sympathetic poise without dorsal knuckle hyperextension
             other_act_env = np.clip(_gauss_1d((np.sum(act_bin_p, axis=1) - act_bin_p[:, di] > 0.5).astype(np.float64), dt, 0.075), 0.0, 1.0)
-            symp_lift = (1.8, 2.2, 3.0, 4.0)[di - 1]
+            symp_lift = (0.4, 0.5, 0.6, 0.7)[di - 1]
             q_pref[:, di, 1] += symp_lift * other_act_env * (1.0 - u_eff) * (1.0 - lap_arc_w)
-            if di >= 3:
-                out_m = (1.0 - u_eff) * lyrical_env * (1.0 - lap_arc_w)
-                unfurl_pip = 4.5 if di == 3 else 7.5
-                q_pref[:, di, 2] -= unfurl_pip * out_m
-                q_pref[:, di, 3] -= 0.68 * unfurl_pip * out_m
-                if di == 4:
-                    q_pref[:, 4, 0] += (-side * 2.4) * out_m
-                    q_pref[:, 4, 1] += 2.4 * out_m
-            clr_env = np.maximum(w_flat_arr, adj_black_env[:, di])
             idl_clr = (1.0 - u_eff) * (1.0 - lap_arc_w)
-            q_pref[:, di, 1] += (6.5 * w_flat_arr + 5.5 * adj_black_env[:, di]) * idl_clr
+            q_pref[:, di, 1] += (1.5 * w_flat_arr + 1.8 * adj_black_env[:, di]) * idl_clr
             hov_u = np.clip(free_hov * 4.0, 0.0, 1.0)
-            mcp_hi = 2.5 + 2.5 * hov_u + 2.5 * clr_env * (1.0 - u_eff)
+            mcp_hi = -3.5 + 1.0 * hov_u
             q_pref[:, di, 1] = np.minimum(mcp_hi, q_pref[:, di, 1])
             q_pref[:, di, 2] = np.clip(q_pref[:, di, 2], POSTURE_PIP_LO[di - 1] + 0.5, POSTURE_PIP_HI[di - 1] - 0.5)
             q_pref[:, di, 3] = np.clip(q_pref[:, di, 3], POSTURE_DIP_LO[di - 1] + 0.5, POSTURE_DIP_HI[di - 1] - 0.5)

@@ -44,6 +44,23 @@ def _quintic(u):
     return u * u * u * (10.0 + u * (-15.0 + 6.0 * u))
 
 
+def effective_pair_span(mps, da, db, pa, pb, tol=0.0):
+    """Rig-proportional effective lateral span between 0-indexed digits (da, db).
+
+    When a short thumb or outer finger (d4/d5) presses a raised black key paired with a
+    white-key finger, diagonal Y-depth offset foreshortens lateral reach proportionally
+    to the rig's measured inter-digit span ``mps[da, db]``.
+    """
+    base = float(mps[da, db])
+    ba = is_black_pitch(pa)
+    bb = is_black_pitch(pb)
+    if (da == 0 and ba and not bb) or (db == 0 and bb and not ba):
+        base *= 0.90
+    elif (da >= 3 and ba and not bb) or (db >= 3 and bb and not ba):
+        base *= 0.94
+    return base + float(tol)
+
+
 @njit(cache=True, nogil=True)
 def key_downstroke_profile(u, v_u, lev):
     """Grand-piano mechanical key downstroke response in ``[0, 1]`` with zero-velocity felt landing.
@@ -145,27 +162,33 @@ def clean_hand_notes(notes_hand, keys_raw, hand, max_pair_span=None):
                         return False
                     is_outer = (da == 0 and db == 4) or (da == 4 and db == 0)
                     if sz == 2:
-                        tol = ROLL_PAIR_EDGE_TOL_M if is_outer else 0.022
+                        tol = ROLL_PAIR_EDGE_TOL_M if is_outer else 0.014
                     elif sz == 3:
-                        tol = (ROLL_TRIPLE_FAST_EDGE_TOL_M if fast_triple else ROLL_TRIPLE_EDGE_TOL_M) if is_outer else 0.022
+                        tol = (ROLL_TRIPLE_FAST_EDGE_TOL_M if fast_triple else ROLL_TRIPLE_EDGE_TOL_M) if is_outer else 0.014
                     else:
                         tol = ROLL_CHORD_EDGE_TOL_M
-                    # When short thumb presses a BLACK key, the wrist must move forward into the black-key
-                    # bank, shrinking effective lateral span between thumb and nearby white-key fingers (d2/d3).
                     pa = cluster[ia]['pitch']
                     pb = cluster[ib]['pitch']
-                    if abs(da - db) <= 2 and (
-                        (da == 0 and is_black_pitch(pa) and not is_black_pitch(pb))
-                        or (db == 0 and is_black_pitch(pb) and not is_black_pitch(pa))
-                    ):
-                        tol -= 0.008
-                    return abs(c_xs[ia] - c_xs[ib]) <= float(mps[da, db]) + tol
+                    return abs(c_xs[ia] - c_xs[ib]) <= effective_pair_span(mps, da, db, pa, pb, tol=tol)
 
                 infeasible = any(not _pair_ok(ia, ib) for ia in range(sz) for ib in range(ia + 1, sz))
                 if infeasible:
-                    # Concert-pianist bottom-to-top sequential arpeggio roll (replaces abrupt 2-chunk
-                    # smash-and-yank): rolls smoothly through every note (~36 ms/note) in one continuous sweep.
-                    groups = [[k] for k in range(sz)]
+                    # Concert-pianist chord breaking:
+                    # - A full 1-by-1 sweep needs (sz - 1) * ROLL_STEP_S plus ~0.10 s for top-note keybed
+                    #   dwell & departure glide; when faster than that, pack consecutive mutually feasible
+                    #   notes into maximal sub-grips so the top note lands cleanly without rushing.
+                    if sz >= 3 and avail < (sz - 1) * ROLL_STEP_S + 0.100:
+                        groups = []
+                        cur_g = [0]
+                        for k_idx in range(1, sz):
+                            if all(_pair_ok(prev_k, k_idx) for prev_k in cur_g):
+                                cur_g.append(k_idx)
+                            else:
+                                groups.append(cur_g)
+                                cur_g = [k_idx]
+                        groups.append(cur_g)
+                    else:
+                        groups = [[k] for k in range(sz)]
                     G = len(groups)
                     if G >= 2:
                         rid = next_roll_id
@@ -173,11 +196,11 @@ def clean_hand_notes(notes_hand, keys_raw, hand, max_pair_span=None):
                         grp_keys = tuple((int(r['pitch']), int(r['finger'])) for r in cluster)
                         t_base_touch = float(min(r['touch'] for r in cluster))
                         if G == 2:
-                            roll_dt = min(0.068, max(0.036, avail * 0.50))
+                            roll_dt = min(0.062, max(0.036, avail * 0.52))
                         else:
                             roll_dt = min(ROLL_STEP_S, max(ROLL_MIN_STEP_S, avail / float(max(G - 1, 1))))
                         t_roll_last_start = t_base + (G - 1) * roll_dt
-                        touch_lead = min(0.024, 0.55 * roll_dt)
+                        touch_lead = min(0.016 if G == 2 else 0.024, (0.32 if G == 2 else 0.55) * roll_dt)
                         for gi, grp in enumerate(groups):
                             for idx_n in grp:
                                 nr = cluster[idx_n]
@@ -194,7 +217,7 @@ def clean_hand_notes(notes_hand, keys_raw, hand, max_pair_span=None):
                                 nr['touch'] = t_st - touch_lead
                                 if nr['release'] < t_st + 0.048:
                                     nr['release'] = t_st + 0.048
-                        glide_gap = min(0.030, max(0.014, 0.60 * roll_dt))
+                        glide_gap = min(0.026 if G == 2 else 0.030, max(0.016, 0.55 * roll_dt))
                         for gi in range(G - 1):
                             for ia in groups[gi]:
                                 na = cluster[ia]
@@ -202,9 +225,12 @@ def clean_hand_notes(notes_hand, keys_raw, hand, max_pair_span=None):
                                     for ib in groups[gj]:
                                         if not _pair_ok(ia, ib):
                                             nb = cluster[ib]
+                                            # Guarantee bass note lifts cleanly with ~18-24 ms pivot window before top note touches
+                                            avail_hold = nb['touch'] - na['start'] - (0.016 if G == 2 else 0.006)
+                                            min_r_hold = min(0.018 if G == 2 else 0.030, max(0.010, avail_hold))
                                             na['release'] = min(
                                                 na['release'],
-                                                max(na['start'] + 0.032, nb['touch'] - glide_gap),
+                                                max(na['start'] + min_r_hold, nb['touch'] - glide_gap),
                                             )
             ci = cj
         ordered.sort(key=lambda r: (r['start'], r['pitch']))
@@ -269,19 +295,17 @@ def clean_hand_notes(notes_hand, keys_raw, hand, max_pair_span=None):
             # the bass sub-grip down to 25 ms or cut a shared pivot finger!
             if ni['roll_id'] > 0 and ni['roll_id'] == nj['roll_id']:
                 continue
-            if nj['touch'] >= ni['release'] + 0.32:
+            # ordered is sorted by start (not touch); use start with margin so variable downstroke lead never skips conflicts
+            if nj['start'] >= ni['release'] + 0.40:
                 break
             pj, dj = nj['pitch'], nj['finger']
             xj = 0.5 * (keys_raw[pj - 21, 0] + keys_raw[pj - 21, 1])
             crossed = (side * (pj - pi) * (dj - di) < 0)
             dmin, dmax = min(di, dj), max(di, dj)
             if max_pair_span is not None and dmin != dmax:
-                max_span = float(max_pair_span[dmin - 1, dmax - 1]) + ROLL_CHORD_EDGE_TOL_M
-                if dmin == 1 and dmax <= 3 and (
-                    (di == 1 and is_black_pitch(pi) and not is_black_pitch(pj))
-                    or (dj == 1 and is_black_pitch(pj) and not is_black_pitch(pi))
-                ):
-                    max_span -= 0.008
+                is_outer_p = (dmin == 1 and dmax == 5)
+                tol_p = ROLL_PAIR_EDGE_TOL_M if is_outer_p else 0.014
+                max_span = effective_pair_span(max_pair_span, di - 1, dj - 1, pi, pj, tol=tol_p)
             elif dmin == 1 and dmax == 5:
                 max_span = 0.135
             elif dmin == 1 and dmax == 4:
@@ -329,7 +353,12 @@ def clean_hand_notes(notes_hand, keys_raw, hand, max_pair_span=None):
                     min_hold_p = min(0.085, max(0.055, 0.30 * ioi))
                 else:
                     min_hold_p = 0.032 if (phys_gap >= 0.055 and ioi >= 0.11) else 0.025
-                ni['release'] = min(ni['release'], max(si + min_hold_p, nj['touch'] - phys_gap))
+                target_rel = max(si + min_hold_p, nj['touch'] - phys_gap)
+                # Trim just-in-time before the incoming conflicting note (never collapse pedalled holds
+                # all the way back to 30 ms phys_rel, which would create artificial air gaps & z_pump).
+                if nj['touch'] > si + 0.020:
+                    target_rel = min(target_rel, max(si + 0.020, nj['touch'] - 0.010))
+                ni['release'] = min(ni['release'], target_rel)
 
             # B. Musical pedal-sustain air-time (proportional duty cycle: grounded holds + generous big-leap flight)
             if ped_free and ioi >= 0.12 and (chord_sz[j] >= 2 or c_leap > 0.045):
@@ -363,6 +392,40 @@ def clean_hand_notes(notes_hand, keys_raw, hand, max_pair_span=None):
                 elif dx_ij > 0.018 or ioi >= min_arp_hold + 0.03:
                     cand_rel = max(si + min_arp_hold, ni['ped_rel'], nj['start'] + 0.025)
                     ni['release'] = min(ni['release'], cand_rel)
+
+    # Pass 2b: Active-set envelope check for >= 3 simultaneously active notes whose combined
+    # X-span exceeds the rig's anatomical hand span; trims the oldest pedalled hold cleanly.
+    if max_pair_span is not None and n_ord >= 3:
+        mps_2b = np.asarray(max_pair_span, dtype=np.float64)
+        xs_ord = [0.5 * (keys_raw[r['pitch'] - 21, 0] + keys_raw[r['pitch'] - 21, 1]) for r in ordered]
+        ci_b = 0
+        while ci_b < n_ord:
+            cj_b = ci_b + 1
+            while cj_b < n_ord and cluster_id[cj_b] == cluster_id[ci_b]:
+                cj_b += 1
+            t_inc_touch = min(ordered[ck]['touch'] for ck in range(ci_b, cj_b))
+            prior_act = [k for k in range(ci_b) if ordered[k]['release'] > t_inc_touch + 1e-6]
+            if prior_act:
+                cur_idxs = list(range(ci_b, cj_b))
+                while prior_act and (len(prior_act) + len(cur_idxs)) >= 3:
+                    act_all = prior_act + cur_idxs
+                    lo_k = min(act_all, key=lambda idx_k: xs_ord[idx_k])
+                    hi_k = max(act_all, key=lambda idx_k: xs_ord[idx_k])
+                    d_lo = ordered[lo_k]['finger'] - 1
+                    d_hi = ordered[hi_k]['finger'] - 1
+                    span_tot = abs(xs_ord[hi_k] - xs_ord[lo_k])
+                    env_lim = (float(mps_2b[d_lo, d_hi]) + ROLL_CHORD_EDGE_TOL_M) if d_lo != d_hi else 0.0
+                    if span_tot <= env_lim:
+                        break
+                    # Prefer trimming the oldest pedalled prior note (phys_rel < t_inc_touch), else oldest prior
+                    ped_prior = [k for k in prior_act if ordered[k]['phys_rel'] < t_inc_touch]
+                    victim = ped_prior[0] if ped_prior else prior_act[0]
+                    nv = ordered[victim]
+                    # Trim just-in-time before incoming touch so the hand stays grounded without artificial air gaps
+                    cut_t = t_inc_touch - 0.040
+                    nv['release'] = min(nv['release'], max(nv['start'] + 0.025, cut_t))
+                    prior_act.remove(victim)
+            ci_b = cj_b
 
     # Pass 3: Synchronize near-simultaneous releases within unrolled chord clusters so one outer
     # finger never lingers 15 ms after its partner and snaps wx_hint sideways right before a leap!

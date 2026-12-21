@@ -34,12 +34,12 @@ from .kinematics import DIGITS, FLOAT
 
 
 # ---------- Detection thresholds ----------
-MICRO_MIN_DX = 0.055           # m (~2.5 white keys): minimum outward excursion for Tier-2 wrist micro-reach
-WIDE_MIN_DX = 0.205            # m (~9 white keys): non-extreme outward leap threshold for Tier-1 wide flick
-EXTREME_KEY_X = 0.325          # m (<= E2 / >= C6): outer register where quick reaches trigger Tier-1 rescue
-MICRO_MAX_DT = 0.58            # s: short-time window (in or out) for Tier-2 wrist micro-reach
+MICRO_MIN_DX = 0.115           # m (~5 white keys): minimum outward excursion for Tier-2 wrist micro-reach
+WIDE_MIN_DX = 0.240            # m (~10 white keys): non-extreme outward leap threshold for Tier-1 wide flick
+EXTREME_KEY_X = 0.415          # m: genuine outer register where quick reaches trigger Tier-1 rescue
+MICRO_MAX_DT = 0.32            # s: short-time window (in or out) for Tier-2 wrist micro-reach
 WIDE_MAX_DT = 0.72             # s: short-time window for Tier-1 wide flick
-MICRO_MAX_DUR = 0.85           # s: short note hold ceiling for Tier-2
+MICRO_MAX_DUR = 0.38           # s: short note hold ceiling for Tier-2
 WIDE_MAX_DUR = 0.95            # s: short note hold ceiling for non-extreme Tier-1 (extreme bass/treble allows up to 1.85 s)
 EXTREME_MAX_DUR = 1.85         # s: pedal-held extreme bass/treble strikes that still leap in/out quickly
 HOME_WINDOW_S = 1.35           # s: neighbourhood window for computing the hand's local home register X
@@ -77,12 +77,12 @@ FLICK5_FREE = {
     4: np.array([0., -16., 22., 16.], dtype=FLOAT),
 }
 # Free-finger poise when digit 4 reaches out to strike an outer key:
-# digit 5 floats delicately lifted & subtly splayed outward with a soft tip curve; 1-3 stay airy & poised.
+# digit 5 stays calm and naturally poised without outward orchid-finger flare; 1-3 stay relaxed.
 ORCHID4_FREE = {
     1: np.array([0., -5., 12., 14.], dtype=FLOAT),
     2: np.array([0., -13., 19., 15.], dtype=FLOAT),
     3: np.array([0., -14., 21., 16.], dtype=FLOAT),
-    5: np.array([10., -2., 20., 15.], dtype=FLOAT),   # lateral sign adjusted per hand in free_finger_blend()
+    5: np.array([0., -5., 26., 18.], dtype=FLOAT),
 }
 
 
@@ -240,8 +240,8 @@ def detect_quick_reaches(notes, solvers, rig):
                 ))
             elif len(cl) == 1 and out_dx >= MICRO_MIN_DX and outer_camp_cnt < 2 and min(dt_in, dt_out) <= MICRO_MAX_DT and dur <= MICRO_MAX_DUR:
                 # Tier 2: Common wrist-led short-time micro-reach (less upper arm, nimble wrist+pinky)
-                # Require genuine outward-and-back or leap-in motion (not a steady scale walking outward)
-                if max(dx_in, dx_out) < 0.048:
+                # Require genuine reach-and-return motion (not a steady scale or one-sided shift)
+                if dx_in < 0.090 or dx_out < 0.070:
                     continue
                 s_dist = float(np.clip((leap_dx - MICRO_MIN_DX) / (WIDE_MIN_DX - MICRO_MIN_DX), 0., 1.))
                 s_spd = float(np.clip(1.0 - min(dt_in, dt_out) / MICRO_MAX_DT, 0., 1.))

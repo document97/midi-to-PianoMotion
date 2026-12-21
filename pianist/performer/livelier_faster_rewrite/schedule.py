@@ -11,7 +11,7 @@ import os
 import numpy as np
 from scipy.ndimage import maximum_filter1d, minimum_filter1d
 
-from ..arm import PALM_PITCH
+from ..arm import ELBOW_FOLLOW, PALM_PITCH
 from ..posture import damped_palm_yaw
 from .config import (
     DIGIT_PRESS_STRENGTH,
@@ -79,6 +79,7 @@ from .note_prep import (
     build_adaptive_bspline,
     build_key_depths_128,
     clean_hand_notes,
+    effective_pair_span,
     eval_bspline_curve,
     eval_bspline_support,
     key_downstroke_profile,
@@ -152,12 +153,15 @@ def _build_contact_tracks(geom, cleaned, times, dt, hz, args, keys_raw, white_to
                 rel_blend[i, di] = fade
                 rel_pitches[i, di] = p
 
+    nom_span = max(0.08, float(geom.max_pair_span[0, 4]))
+    wf_lo = 0.72 * nom_span
+    wf_w = 0.36 * nom_span
     w_flat_raw = np.zeros(T, dtype=np.float64)
     for i in range(T):
         valid = act_pitches[i][act_pitches[i] >= 21]
         if len(valid) >= 2:
             xs = 0.5 * (keys_raw[valid - 21, 0] + keys_raw[valid - 21, 1])
-            w_flat_raw[i] = float(_smoothstep((float(xs.max() - xs.min()) - 0.105) / 0.055))
+            w_flat_raw[i] = float(_smoothstep((float(xs.max() - xs.min()) - wf_lo) / wf_w))
     w_flat_arr = _gauss_1d(w_flat_raw, dt, 0.08)
 
     act_bin_p = (act_pitches >= 21).astype(np.float64)
@@ -201,7 +205,7 @@ def _build_contact_tracks(geom, cleaned, times, dt, hz, args, keys_raw, white_to
     def _est_wrist_x(kx_val, di_val):
         wx_cur = kx_val - float(digit_dx[di_val])
         for _ in range(2):
-            el_x = rest_ex0 + 0.32 * (wx_cur - rest_ex0)
+            el_x = rest_ex0 + ELBOW_FOLLOW * (wx_cur - rest_ex0)
             yaw_est = -0.85 * float(damped_palm_yaw(math.degrees(math.atan2(wx_cur - el_x, fy_nom)), side))
             yr = math.radians(yaw_est)
             dx_eff = float(digit_dx[di_val]) * math.cos(yr) - float(digit_dy[di_val]) * math.sin(yr)
@@ -275,8 +279,8 @@ def _build_contact_tracks(geom, cleaned, times, dt, hz, args, keys_raw, white_to
                         y_blk_req = (bf_y + 0.005) - float(digit_dy[0])
                         has_d1_blk = True
                     elif di == 4:
-                        # Short pinky on black key: moderate macro IN glide
-                        y_blk_req = (bf_y + 0.003) - (float(digit_dy[4]) - 0.004)
+                        # Pinky on black key: mild PIP extension adds ~10 mm reach so wrist glides IN moderately without over-extending the elbow
+                        y_blk_req = (bf_y + 0.002) - (float(digit_dy[4]) + 0.010)
                     else:
                         # Long fingers (d2..d4) on black key: minimal wrist nudge; let PIP/MCP extension absorb depth!
                         y_blk_req = (bf_y - 0.004) - float(digit_dy[di])
@@ -409,7 +413,7 @@ def _plan_air_trajectories(
         sz_x = 2 * win_x + 1
         span_k = maximum_filter1d(kx_hi_fill, size=sz_x, mode='nearest') - minimum_filter1d(kx_lo_fill, size=sz_x, mode='nearest')
         w_center = 0.5 * (minimum_filter1d(wx_raw, size=sz_x, mode='nearest') + maximum_filter1d(wx_raw, size=sz_x, mode='nearest'))
-        s_leap_loc = _smoothstep((span_k - 0.095) / 0.050)
+        s_leap_loc = _smoothstep((span_k - 0.125) / 0.085)
         wx_fill = (1.0 - s_leap_loc) * w_center + s_leap_loc * wx_raw
         # Outer-register dwell hysteresis (active spans only; overwritten cleanly on leaps below)
         wx_dwell = _gauss_1d(wx_raw, dt, 0.24)
@@ -485,7 +489,7 @@ def _plan_air_trajectories(
                 y_next_k = float(wy_fill[j]) if j < T else y_prev_k
                 z_above = white_top + 0.052
                 cross_body = (side * (x_prev_k - float(lap_pose6[0])) < -0.06)
-                fx0 = x_prev_k - (float(sh0[0]) + side * 0.045 + 0.32 * (x_prev_k - (float(sh0[0]) + side * 0.045)))
+                fx0 = x_prev_k - (float(sh0[0]) + side * 0.045 + ELBOW_FOLLOW * (x_prev_k - (float(sh0[0]) + side * 0.045)))
                 fy0 = max(0.05, y_prev_k - (float(sh0[1]) + 0.055))
                 yaw_prev_k = -float(damped_palm_yaw(math.degrees(math.atan2(fx0, fy0)), side))
                 for k in range(i, j):
@@ -571,8 +575,12 @@ def _plan_air_trajectories(
                 y_prev_k = float(wy_fill[max(0, i - 1)])
                 x_tgt = float(wx_hint[j]) if (j < T and np.isfinite(wx_hint[j])) else (float(wx_fill[j]) if j < T else x_prev_k)
                 y_tgt = float(wy_fill[j]) if j < T else y_prev_k
+                # Stay poised in the current register during over-keyboard pauses (never yank an outer
+                # bass/treble hand back toward center); only withdraw if the hand had crossed over center
+                # into the opposite side and the next phrase returns to its own side.
                 home_lo, home_hi = (float(nw[0]) - 0.18, 0.01) if side < 0 else (-0.01, float(nw[0]) + 0.18)
-                do_withdraw = (x_prev_k < home_lo) or (x_prev_k > home_hi)
+                crossed_center = (side * x_prev_k < -0.04) and (side * x_tgt >= 0.0)
+                do_withdraw = crossed_center
                 x_wait = float(np.clip(x_tgt, home_lo, home_hi)) if do_withdraw else x_prev_k
                 # Cross-hand idle choreography: keep the parked wrist on its own side of the
                 # other hand's active key workspace (never drift over the playing hand during a pause).
@@ -706,9 +714,11 @@ def _plan_air_trajectories(
 
                 # Regime 3: TRANSPORT_LEAP (single coupled 3D Fitts-minimum-jerk arc!)
                 if gap_dur >= LEAP_MIN_GAP_S and leap_m >= LEAP_MIN_DX_M:
-                    # Sleek buoyant transport clearance arc (8..22 mm) merged ONCE via max with musical phrase lift
-                    tempo_comp = min(1.0, gap_dur / 0.26)
-                    lift_tr = min(0.022, 0.0060 + 0.068 * leap_m) * min(1.0, (gap_dur - 0.045) / 0.080) * tempo_comp
+                    # Decouple fast repetitive accompaniment leaps (< 0.45 s -> sleek 15..21 mm glide)
+                    # from genuine phrase-breath lifts (>= 0.45..0.70 s -> buoyant 38..48 mm arc).
+                    breath_u = float(_smoothstep((gap_dur - 0.45) / 0.25))
+                    tempo_comp = min(1.0, gap_dur / 0.28)
+                    lift_tr = min(0.016, 0.0045 + 0.042 * leap_m) * min(1.0, (gap_dur - 0.045) / 0.080) * tempo_comp
                     lift_mus = 0.0
                     min_gap_mus = 0.085 - 0.035 * climax_g
                     if gap_dur >= min_gap_mus and (is_chord or leap_m >= STRIKE_SHIFT_M or gap_dur >= STRIKE_REST_S or acc_c >= 0.42):
@@ -716,11 +726,12 @@ def _plan_air_trajectories(
                         lift_base = float(np.interp(eff_win, STRIKE_LIFT_WINDOWS_S, STRIKE_LIFT_HEIGHTS_M))
                         force_f = (0.12 + 0.96 * (acc_c ** 1.15)) * (1.0 - 0.52 * w_car) * (1.0 - 0.55 * fast_suppress)
                         reg_mult = 1.0 + 0.34 * w_bal + 0.16 * w_sng + 0.18 * w_oct * (1.0 - fast_gate * (1.0 - 0.75 * climax_g))
-                        # Quiet/normal leaps stay sleek (<= 30 mm); climax leaps stay restrained (<= 72 mm)
-                        lift_cap_r3 = 0.030 + 0.042 * climax_g
+                        fast_cap = 0.015 + 0.006 * climax_g
+                        breath_cap = 0.038 + 0.010 * climax_g
+                        lift_cap_r3 = fast_cap * (1.0 - breath_u) + breath_cap * breath_u
                         lift_mus = min(lift_cap_r3, lift_base * force_f * reg_mult * lift_sc * sec_lift_mult)
                     lift_m = max(lift_tr, lift_mus)
-                    hang_deg = min(4.5 + 2.0 * climax_g, 100.0 * lift_m) * (1.0 - 0.45 * fast_suppress)
+                    hang_deg = min(4.2 + 1.8 * climax_g, 95.0 * lift_m) * (1.0 - 0.45 * fast_suppress)
                     exp_u = 0.84 + 0.22 * max(w_bal, 0.40 * acc_c) + 0.30 * climax_g * (0.50 + 0.50 * acc_c)
                     boost_lift = min(1.0, max(0.0, (lift_m - 0.010) / (0.028 + 0.030 * climax_g)))
                     damp_rel_amp = 0.36 * climax_g * min(1.0, max(0.0, (lift_m - 0.018) / 0.035))
@@ -763,8 +774,17 @@ def _plan_air_trajectories(
                                     if u_ps > preshape_w[k, di_p]:
                                         preshape_w[k, di_p] = u_ps
 
+                # Non-leap mid-piece gaps (< 1.2 s, small shift): explicitly quintic-interpolate between
+                # exact departure and arrival anchors so same-register gaps never drift inward toward center.
+                else:
+                    for k in range(i, j):
+                        u = max(0.0, min(1.0, (float(times[k]) - t_a) * inv_gd))
+                        s_u = float(_quintic(u))
+                        wx_fill[k] = x_a + s_u * (x_b - x_a)
+                        wy_fill[k] = y_a + s_u * (y_b - y_a)
+
                 # Regime 4: IN_PLACE_STRIKE / BREATH (small shift < 32 mm, free air >= 75 ms, or >= 42 ms in climax)
-                elif gap_dur >= (0.042 if (climax_g >= 0.25 and (is_chord or same_digit or acc_c >= 0.50)) else 0.075):
+                if not (gap_dur >= LEAP_MIN_GAP_S and leap_m >= LEAP_MIN_DX_M) and gap_dur >= (0.042 if (climax_g >= 0.25 and (is_chord or same_digit or acc_c >= 0.50)) else 0.075):
                     legato = gap_dur < STRIKE_LEGATO_MARGIN_S
                     want_strike = (not legato) and (same_digit or is_chord or gap_dur >= STRIKE_REST_S or acc_c >= 0.42)
                     lift_m = 0.0
@@ -987,23 +1007,48 @@ def _plan_air_trajectories(
 
 def _build_hover_tracks(
     by_digit, times, act_pitches, keys_raw, air, hand_key, musical_intent, _loud_of,
+    max_pair_span=None,
 ):
-    """Build leap-aware per-digit hover targets.
+    """Build leap-aware, span-safe per-digit hover targets.
 
-    Key invariants preventing backward departure hooks & mid-leap drag:
+    Key invariants preventing sideways hand-ripping ("偏出手"), high-wrist downward pokes ("下戳"),
+    backward departure hooks & mid-leap drag:
       1. Post-release old-key rebound hover is DISABLED whenever the hand is on a lateral transport
          leap (``leap_mask > 0.1``) or the digit's next key is >= 32 mm away.
       2. Pre-strike hover during a lateral leap (>= 55 mm) ramps smoothly ONLY in the final
          landing convergence phase (``leap_u in [0.38, 0.78]``), staying in phase with Fitts braking.
+      3. When another finger is currently active on a key that is over-span from ``p_hov`` (per
+         ``max_pair_span``), hover is suppressed until the final landing transition so idle fingers
+         never pull the active hand sideways.
+      4. Black-key hover heights are capped (black keys already sit +11.8 mm above white keys) and
+         co-active hover heights stay compact so hover never jacks the wrist up or collapses pitch.
     """
     T = len(times)
     hover_pitches = np.full((T, 5), -1, dtype=np.int64)
     hover_weights = np.zeros((T, 5), dtype=np.float64)
-    hover_heights = np.full((T, 5), 0.015, dtype=np.float64)
+    hover_heights = np.full((T, 5), 0.012, dtype=np.float64)
     leap_mask = air['leap_mask']
     leap_u = air['leap_u']
     leap_dx = air['leap_dx']
     lap_arc_w = air['lap_arc_w']
+    mps = np.asarray(max_pair_span, dtype=np.float64) if max_pair_span is not None else None
+    key_cx = 0.5 * (keys_raw[:, 0] + keys_raw[:, 1])
+
+    def _over_span_vs_active(i_fr, di_h, p_h):
+        if mps is None:
+            return False
+        xh = float(key_cx[p_h - 21])
+        bh = is_black_pitch(p_h)
+        for dj in range(5):
+            if dj == di_h:
+                continue
+            pa = int(act_pitches[i_fr, dj])
+            if pa < 21:
+                continue
+            lim = effective_pair_span(mps, di_h, dj, p_h, pa, tol=0.010)
+            if abs(xh - float(key_cx[pa - 21])) > lim:
+                return True
+        return False
 
     for di in range(5):
         dnotes = by_digit[di]
@@ -1056,14 +1101,24 @@ def _build_hover_tracks(
                 w_bal_n = float(mi_n['w_ballistic']) if mi_n is not None else 0.0
                 gap_tot = min(dt_prev + dt_next, 0.48)
                 gap_norm = max(0.0, min(1.0, (gap_tot - 0.06) / 0.20))
-                # Living concert-pianist finger articulation: clear independent MCP pre-lift (10-28 mm)
-                # scaled by velocity & available air gap, paired with C2 zero-landing-velocity descent
-                # so fingers look nimble and buoyant without needle-poking onto the keys.
+                ioi_n = float(mi_n['ioi_loc']) if (mi_n is not None and 'ioi_loc' in mi_n) else min(dt_prev + dt_next, 1.0)
+                s_slow_n = float(_smoothstep((ioi_n - 0.24) / 0.22)) * (1.0 - 0.7 * w_bal_n)
+                # Living concert-pianist finger articulation: fast/ballistic passages use clear MCP pre-lift,
+                # while slow lyrical passages stay close to the keytop (2-4 mm) for caressing arm-weight entry.
                 art_drive = max(0.0, min(1.0, 0.62 * (v_loud ** 0.85) + 0.38 * w_bal_n))
                 apex_h = (
                     (HOVER_APEX_M[0] + (HOVER_APEX_M[1] - HOVER_APEX_M[0]) * art_drive * (0.42 + 0.58 * gap_norm))
                     * (1.0 - 0.38 * w_car_n) * (1.0 + 0.12 * w_bal_n)
                 )
+                if not shifting_away:
+                    apex_h *= (1.0 - 0.72 * s_slow_n)
+                if gap_tot < 0.14:
+                    apex_h *= (gap_tot / 0.14) ** 2
+                # Black keys already sit +11.8 mm above white keys; cap black-key hover height so
+                # hovering over a black key never jacks the wrist to +50 mm or collapses palm pitch!
+                hov_is_blk = is_black_pitch(p_hov)
+                if hov_is_blk:
+                    apex_h = min(apex_h, 0.0075)
                 # Smooth C2 pre-touch placement: decelerate gracefully onto the keytop before depressing
                 t_drop = max(0.064, 0.078 + 0.028 * (1.0 - v_loud) - 0.010 * w_bal_n)
                 if dt_next > t_drop:
@@ -1074,17 +1129,30 @@ def _build_hover_tracks(
                     curve_q = x_dn * x_dn * x_dn * (10.0 + x_dn * (-15.0 + 6.0 * x_dn))
                     curve_s = x_dn * x_dn * (3.0 - 2.0 * x_dn)
                     h_prof = apex_h * (1.0 - ((1.0 - 0.35 * w_bal_n) * curve_q + 0.35 * w_bal_n * curve_s))
-                jump_extra = 0.0040 * (1.0 - s_pre) if (prev_n is not None and abs(p_hov - prev_n['pitch']) >= 5) else 0.0
+                any_act_i = bool(np.any(act_pitches[i] >= 21))
+                jump_extra = (0.0025 if any_act_i else 0.0040) * (1.0 - s_pre) if (prev_n is not None and abs(p_hov - prev_n['pitch']) >= 5) else 0.0
+                h_final = h_prof + jump_extra
+                if any_act_i:
+                    h_final = min(h_final, 0.0065 if hov_is_blk else 0.0110)
                 w_crest = math.sin(0.5 * math.pi * min(1.0, u / 0.42)) if u < 0.42 else 1.0
                 # Smooth release ramp-in prevents a 1-frame upward yank right after releasing a prior key
                 rel_in = float(_smoothstep(dt_prev / 0.045)) if (prev_n is not None and dt_prev < 0.045) else 1.0
+                span_gate = 1.0
+                if any_act_i and _over_span_vs_active(i, di, p_hov):
+                    # Do not stretch/skew the hand toward an over-span future key while another finger is pressed
+                    span_gate = float(_smoothstep((0.045 - dt_next) / 0.030))
+                    if span_gate <= 1e-4:
+                        continue
                 hover_pitches[i, di] = p_hov
-                hover_weights[i, di] = (0.76 + 0.22 * v_loud) * w_crest * x_fade * arr_gate * rel_in
-                hover_heights[i, di] = h_prof + jump_extra
+                hover_weights[i, di] = (0.76 + 0.22 * v_loud) * w_crest * x_fade * arr_gate * rel_in * span_gate
+                hover_heights[i, di] = h_final
 
             elif (not shifting_away) and dt_prev <= 0.20 and prev_n is not None:
                 # Smooth C2 post-release peel-off strictly for in-place releases (zero 1-frame catapult!)
                 p_hov = prev_n['pitch']
+                any_act_i = bool(np.any(act_pitches[i] >= 21))
+                if any_act_i and _over_span_vs_active(i, di, p_hov):
+                    continue
                 u_in = min(1.0, dt_prev / 0.052)
                 s_in = u_in * u_in * (3.0 - 2.0 * u_in)
                 u_up = min(1.0, dt_prev / 0.095)
@@ -1100,9 +1168,15 @@ def _build_hover_tracks(
                     (HOVER_REBOUND_M[0] + (HOVER_REBOUND_M[1] - HOVER_REBOUND_M[0]) * (0.30 + 0.70 * v_prev) * (0.48 + 0.52 * rel_gap))
                     * (1.0 - 0.35 * w_car_p)
                 )
+                hov_is_blk = is_black_pitch(p_hov)
+                h_reb = 0.0015 + reb_h * s_up
+                if hov_is_blk:
+                    h_reb = min(h_reb, 0.0065)
+                elif any_act_i:
+                    h_reb = min(h_reb, 0.0100)
                 hover_pitches[i, di] = p_hov
                 hover_weights[i, di] = (0.58 + 0.22 * v_prev) * s_in * s_rel * x_fade
-                hover_heights[i, di] = 0.0015 + reb_h * s_up
+                hover_heights[i, di] = h_reb
 
     if np.any(lap_arc_w > 1e-4):
         hover_weights *= (1.0 - lap_arc_w)[:, None]
@@ -1144,6 +1218,7 @@ def _build_hand_schedule(geom, cleaned, times, lap_pose6, lap_f, long_rest_s=LON
     )
     hover_pitches, hover_weights, hover_heights = _build_hover_tracks(
         ct['by_digit'], times, ct['act_pitches'], keys_raw, air, hand_key, musical_intent, _loud_of,
+        max_pair_span=geom.max_pair_span,
     )
     expr = _apply_expression_overlay(
         cleaned, clusters, times, dt, hz, side, hand_key, ct, air,
