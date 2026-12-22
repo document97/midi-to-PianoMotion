@@ -252,6 +252,138 @@ class TestBiomechanicsGradients(unittest.TestCase):
         _, _, _, _, _, wp_act = bio.eval_jt_cohesion_pair(2, -10.0, -10.0, 28.0, 30.0, 1.0, 0.0, 0.0, 1.0)
         self.assertLess(wp_act, 0.35 * wp_idl)
 
+    def test_chord_decoupling_grad_parity_and_no_solo_wf_bleed(self):
+        """SOLO-vs-CHORD decoupling preserves exact FD derivatives and blocks Gaussian wf_t bleed into solo notes."""
+        eps = 1e-6
+        # 1. Zero lateral bleed when chord_t == 0.0 even if wf_t == 1.0 (adjacent wide-chord Gaussian tail)
+        r_solo_0 = bio.eval_digit_arch_walls(4, 15.0, -12.0, 30.0, 20.0, 0.0, -12.0, 30.0, 20.0, 0.005, 1.0, 0.0, 1.0, 1.0, 0.0)
+        r_solo_1 = bio.eval_digit_arch_walls(4, 15.0, -12.0, 30.0, 20.0, 0.0, -12.0, 30.0, 20.0, 0.005, 1.0, 1.0, 1.0, 1.0, 0.0)
+        self.assertAlmostEqual(r_solo_0[1], r_solo_1[1], places=12)   # w0 unchanged on solo
+        self.assertAlmostEqual(r_solo_0[8], r_solo_1[8], places=12)   # rl lateral wall unchanged on solo
+        w_solo_0 = bio.eval_web_spread_pair(3, 0.0, 26.0, 8.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0)
+        w_solo_1 = bio.eval_web_spread_pair(3, 0.0, 26.0, 8.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0)
+        self.assertAlmostEqual(w_solo_0[0], w_solo_1[0], places=12)   # rw unchanged on solo long web
+        self.assertAlmostEqual(w_solo_0[3], w_solo_1[3], places=12)   # r_lim unchanged on solo long web
+        # Chord regime relaxes both lateral wall and web spread limit relative to solo
+        r_chd = bio.eval_digit_arch_walls(4, 15.0, -12.0, 30.0, 20.0, 0.0, -12.0, 30.0, 20.0, 0.005, 1.0, 0.8, 1.0, 1.0, 1.0)
+        w_chd = bio.eval_web_spread_pair(3, 0.0, 26.0, 8.0, 1.0, 1.0, 1.0, 0.8, 1.0, 1.0)
+        self.assertLess(r_chd[8], r_solo_0[8])
+        self.assertLess(w_chd[0], w_solo_0[0])
+        self.assertLess(w_chd[3], w_solo_0[3])
+
+        # 2. Exact FD parity across chord_t in {0.0, 0.5, 1.0}
+        for chord_t in (0.0, 0.5, 1.0):
+            for side in (-1.0, 1.0):
+                for yaw in (-26.0, -12.0, 0.0, 13.0, 24.0):
+                    r0, j0 = bio.eval_wrist_dev_guard(yaw, 2.0, side, 1.0, chord_t)
+                    rp, _ = bio.eval_wrist_dev_guard(yaw + eps, 2.0, side, 1.0, chord_t)
+                    rm, _ = bio.eval_wrist_dev_guard(yaw - eps, 2.0, side, 1.0, chord_t)
+                    self.assertAlmostEqual(j0, (rp - rm) / (2.0 * eps), delta=1e-4 * max(1.0, abs(j0)))
+            _, jla = bio.eval_digit_arch_walls(4, 16.0, -10.0, 30.0, 20.0, 0.0, -10.0, 30.0, 20.0, 0.005, 1.0, 0.6, 1.0, 1.0, chord_t)[8:10]
+            rlp = bio.eval_digit_arch_walls(4, 16.0 + eps, -10.0, 30.0, 20.0, 0.0, -10.0, 30.0, 20.0, 0.005, 1.0, 0.6, 1.0, 1.0, chord_t)[8]
+            rlm = bio.eval_digit_arch_walls(4, 16.0 - eps, -10.0, 30.0, 20.0, 0.0, -10.0, 30.0, 20.0, 0.005, 1.0, 0.6, 1.0, 1.0, chord_t)[8]
+            self.assertAlmostEqual(jla, (rlp - rlm) / (2.0 * eps), delta=1e-4 * max(1.0, abs(jla)))
+            _, jaw, jbw, _, jal, jbl = bio.eval_web_spread_pair(3, -3.0, 28.0, 8.0, 1.0, 1.0, 1.0, 0.6, 1.0, chord_t)
+            rwp, _, _, rlp_w, _, _ = bio.eval_web_spread_pair(3, -3.0, 28.0 + eps, 8.0, 1.0, 1.0, 1.0, 0.6, 1.0, chord_t)
+            rwm, _, _, rlm_w, _, _ = bio.eval_web_spread_pair(3, -3.0, 28.0 - eps, 8.0, 1.0, 1.0, 1.0, 0.6, 1.0, chord_t)
+            self.assertAlmostEqual(jbw, (rwp - rwm) / (2.0 * eps), delta=1e-4 * max(1.0, abs(jbw)))
+            self.assertAlmostEqual(jbl, (rlp_w - rlm_w) / (2.0 * eps), delta=1e-4 * max(1.0, abs(jbl)))
+
+    def test_elbow_vel_guard_threshold_and_banded_fd_parity(self):
+        """C2 elbow-angle-rate guard has zero cost below threshold and exact banded analytical vs FD gradient parity."""
+        from performer.livelier_faster_rewrite import coupled26, coupled26_eval
+
+        dt = 1.0 / 60.0
+        r_soft = cfg.ARM_REACH_SOFT_RATIO * 0.42
+        sh = np.tile(np.array([[0.14, -0.30, 0.85]], dtype=np.float64), (5, 1))
+
+        # Calm motion well below ELBOW_VEL_GUARD_DEG_S -> strictly zero cost & gradient
+        X_calm = np.zeros((5, 26), dtype=np.float64)
+        X_calm[:, 0] = np.linspace(0.24, 0.25, 5)
+        X_calm[:, 1] = -0.08
+        X_calm[:, 2] = 0.78
+        self.assertEqual(coupled26_eval._eval_elbow_vel_guard_cost(X_calm, sh, r_soft, dt), 0.0)
+        ab_c = np.zeros((5 * 26, 79), dtype=np.float64)
+        g_c = np.zeros(5 * 26, dtype=np.float64)
+        coupled26._add_elbow_vel_guard_banded(ab_c, g_c, X_calm, sh, r_soft, dt)
+        self.assertEqual(float(np.max(np.abs(g_c))), 0.0)
+
+        # Ballistic leap exceeding ELBOW_VEL_GUARD_DEG_S -> positive cost and exact 1-to-1 gradient vs FD
+        X_fast = np.zeros((5, 26), dtype=np.float64)
+        X_fast[:, 0] = np.linspace(0.26, 0.44, 5)
+        X_fast[:, 1] = np.array([-0.09, -0.085, -0.078, -0.074, -0.072])
+        X_fast[:, 2] = np.array([0.80, 0.79, 0.78, 0.775, 0.77])
+        c0 = coupled26_eval._eval_elbow_vel_guard_cost(X_fast, sh, r_soft, dt)
+        self.assertGreater(c0, 0.0)
+        ab = np.zeros((5 * 26, 79), dtype=np.float64)
+        g = np.zeros(5 * 26, dtype=np.float64)
+        coupled26._add_elbow_vel_guard_banded(ab, g, X_fast, sh, r_soft, dt)
+        eps = 1e-7
+        for t in range(5):
+            for j in range(3):
+                Xp = X_fast.copy(); Xp[t, j] += eps
+                Xm = X_fast.copy(); Xm[t, j] -= eps
+                fd = (
+                    coupled26_eval._eval_elbow_vel_guard_cost(Xp, sh, r_soft, dt)
+                    - coupled26_eval._eval_elbow_vel_guard_cost(Xm, sh, r_soft, dt)
+                ) / (2.0 * eps)
+                an = g[t * 26 + j]
+                self.assertAlmostEqual(an, fd, delta=1e-5 * max(1.0, abs(an)), msg=f't={t} j={j}')
+                self.assertGreaterEqual(ab[t * 26 + j, 0], 0.0)
+
+    def test_note_prep_long_finger_span_and_thumb_vs_pinky_roll_pivot(self):
+        """Over-span rolled octaves hold thumb bases longer than long-finger bases, and over-span long pairs release."""
+        from types import SimpleNamespace
+        from performer.livelier_faster_rewrite.note_prep import clean_hand_notes
+
+        def _mk(nid, pitch, digit, onset, release, velocity=80):
+            return SimpleNamespace(
+                id=nid, pitch=pitch, digit=digit, onset=onset, touch=onset - 0.04,
+                release=release, pedal_release=release, earliest_release=release,
+                score_end=release, velocity=velocity,
+            )
+
+        # Synthetic uniform 88-key table (13.6 mm/semitone) & petite 118 mm anatomical span matrix
+        keys_raw = np.zeros((88, 6), dtype=np.float64)
+        for idx in range(88):
+            cx = (idx - 39) * 0.0136
+            keys_raw[idx] = [cx - 0.010, cx + 0.010, -0.05, 0.08, 0.70, 0.0]
+        mps = np.array([
+            [0.000, 0.061, 0.082, 0.102, 0.118],
+            [0.061, 0.000, 0.050, 0.070, 0.086],
+            [0.082, 0.050, 0.000, 0.050, 0.066],
+            [0.102, 0.070, 0.050, 0.000, 0.046],
+            [0.118, 0.086, 0.066, 0.046, 0.000],
+        ], dtype=np.float64)
+
+        # G=2 over-span octave with thumb base (R: d1 -> d5) vs pinky base (L: d5 -> d1)
+        rh_oct = {
+            1: _mk(1, 72, 1, 1.0, 1.5),
+            2: _mk(2, 84, 5, 1.0, 1.5),
+        }
+        lh_oct = {
+            1: _mk(1, 48, 5, 1.0, 1.5),
+            2: _mk(2, 60, 1, 1.0, 1.5),
+        }
+        c_rh = clean_hand_notes(rh_oct, keys_raw, 'R', max_pair_span=mps)
+        c_lh = clean_hand_notes(lh_oct, keys_raw, 'L', max_pair_span=mps)
+        hold_thumb_base = c_rh[0]['release'] - c_rh[0]['start']
+        hold_pinky_base = c_lh[0]['release'] - c_lh[0]['start']
+        self.assertGreater(hold_thumb_base, hold_pinky_base + 0.004)
+        self.assertGreaterEqual(hold_thumb_base, 0.025)
+        self.assertLessEqual(hold_pinky_base, 0.021)
+
+        # Staggered 3-note over-span chord (d1 -> d2 -> d5 where d2-d5 = 95 mm > 86 mm span): d2 releases cleanly
+        chord3 = {
+            1: _mk(1, 80, 1, 2.0, 2.7),
+            2: _mk(2, 84, 2, 2.0, 2.7),
+            3: _mk(3, 91, 5, 2.0, 2.7),
+        }
+        c3 = clean_hand_notes(chord3, keys_raw, 'R', max_pair_span=mps)
+        n_d2 = next(n for n in c3 if n['finger'] == 2)
+        n_d5 = next(n for n in c3 if n['finger'] == 5)
+        self.assertLess(n_d2['release'], n_d5['start'] + 0.03)
+
 
 if __name__ == '__main__':
     unittest.main()

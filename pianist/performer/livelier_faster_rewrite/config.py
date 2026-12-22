@@ -50,24 +50,28 @@ PLAY_Z_FLAT_DROP_M = 0.006          # m: additional vertical drop headroom on si
 PLAY_Z_CEIL_OFFSET_M = 0.088        # m: active playing wrist Z ceiling above white_top (allows thumb-under & phrase roll)
 
 # Anatomical radial-high wrist roll corridor during active playing (deg):
-# Left (side=-1): [-19.0, +6.5]; Right (side=+1): [-6.5, +19.0]
-PLAY_ROLL_OUTWARD_DEG = 19.0        # pinky-side drop headroom for natural Taubman supination with zero wall-clipping
+# Solo play keeps outward roll <= 14.8 deg (widening smoothly by +4.7 deg to 19.5 deg on chords via chord_t/wf_t)
+PLAY_ROLL_OUTWARD_DEG = 14.8        # solo pinky-side drop ceiling preventing sideways roll-stab
 PLAY_ROLL_INWARD_DEG = 6.5          # thumb-side pronation headroom for fluid forearm axial rotation
-PLAY_ROLL_NOMINAL_DEG = 6.5         # balanced natural radial-high metacarpal tilt (MCP2 > MCP3 > MCP4 > MCP5)
+PLAY_ROLL_NOMINAL_DEG = 6.2         # balanced natural radial-high metacarpal tilt (MCP2 > MCP3 > MCP4 > MCP5)
 
 # Asymmetric human wrist deviation relative to forearm (deg):
-# Two-stage C2 guard eliminating outward wrist flare in free-air & single-note play while yielding
+# Two-stage C2 guard eliminating outward wrist flare & radial kink in single-note play while yielding
 # cleanly via chord-count scaling on simultaneous 2+/3+/4+ chords:
-#   1. Soft ergonomic comfort hinge (-9.0 .. +12.0 deg, K_soft=15.0)
-#   2. Steep anatomical stop (-16.0 .. +19.5 deg, K_hard=40.0)
 WRIST_YAW_CAP_ULNAR = 4.0           # deg gentle compliant key-aim yield (hand tracks forearm arc co-linearly)
 WRIST_YAW_CAP_RADIAL = 2.5          # deg gentle compliant radial key-aim yield
-WRIST_RADIAL_GUARD_DEG = -10.5
-WRIST_ULNAR_GUARD_DEG = 12.0
-WRIST_DEV_GUARD_K = 12.5            # deg^-1: crisp anti-flare comfort wall (yields on multi-note chords)
-WRIST_RADIAL_HARD_DEG = -18.5
-WRIST_ULNAR_HARD_DEG = 21.0
-WRIST_DEV_HARD_K = 30.0             # deg^-1: anatomical wrist-break guard (scaled down on multi-note chords)
+WRIST_RADIAL_GUARD_DEG = -8.5
+WRIST_ULNAR_GUARD_DEG = 10.5
+WRIST_DEV_GUARD_K = 21.0            # deg^-1: firm solo anti-kink comfort wall (yields via dev_chord_sc on chords)
+WRIST_RADIAL_HARD_DEG = -14.5
+WRIST_ULNAR_HARD_DEG = 16.5
+WRIST_DEV_HARD_K = 48.0             # deg^-1: anatomical wrist-break guard (scaled down on multi-note chords)
+WRIST_RADIAL_GUARD_CHORD_DEG = -10.5
+WRIST_ULNAR_GUARD_CHORD_DEG = 12.0
+WRIST_DEV_GUARD_CHORD_K = 12.5      # deg^-1: relaxed chord wrist comfort wall (preserves cross-center chord contact)
+WRIST_RADIAL_HARD_CHORD_DEG = -18.5
+WRIST_ULNAR_HARD_CHORD_DEG = 21.0
+WRIST_DEV_HARD_CHORD_K = 30.0       # deg^-1: chord emergency wrist-break guard
 
 # Lateral swing bounds per digit (deg): (toward_thumb/radial, toward_pinky/ulnar)
 LATERAL_BOUNDS = {
@@ -174,8 +178,9 @@ SHAPE_IDLE_REST_LONG = {
     5: np.array([ 5.5,  -8.0, 37.0, 25.2], dtype=FLOAT),
 }
 
-# Soft per-finger posture corridors (Numba-compatible tuples)
-POSTURE_LAT_FREE = (24.0, 7.5, 5.5, 6.2, 9.5)
+# Soft per-finger posture corridors (Numba-compatible tuples): SOLO vs MULTI-NOTE CHORD decoupled
+POSTURE_LAT_FREE = (24.0, 6.0, 4.5, 5.2, 6.8)
+POSTURE_LAT_FREE_CHORD = (24.0, 7.5, 5.5, 6.2, 9.5)
 POSTURE_MCP_LIFT_GUARD = -4.0       # crisp dorsal arch guard preventing horizontal plank & cocked d4/d5 knuckles
 POSTURE_PIP_LO = (21.0, 22.5, 23.5, 22.5)
 POSTURE_PIP_HI = (46.0, 48.5, 49.5, 48.0)
@@ -197,7 +202,8 @@ PB_GAIN_IDL = 2.25
 # organically sculpt per-digit PIP/DIP curvature instead of locking fingers into one rigid mold.
 # (lat, mcp, pip, dip) for long fingers (d2..d5): firm lateral & curved-arch discipline so the wrist
 # glides under the active finger instead of leaving the wrist short and splaying/poking sideways
-LONG_STIFF_ACT = (2.15, 0.84, 1.72, 1.20)
+LONG_STIFF_ACT = (3.60, 0.84, 1.72, 1.20)
+LONG_STIFF_ACT_LAT_CHORD = 2.15     # multi-note chord active lateral stiffness (yields cleanly to RHO_HIT)
 LONG_STIFF_IDL = (2.4, 1.25, 1.85, 1.15)
 LONG_STIFF_IDL_INTERIOR_LAT = 0.80  # soft centering for idle d2..d4 so even web-fan governs wide spans
 # Independent thumb (d1) arch & lateral return stiffness: (lat_act, lat_idl, mcp_act, mcp_idl, pip, dip)
@@ -211,7 +217,8 @@ PIP_WALL_K = 16.0                   # steep anti-fold barrier above POSTURE_PIP_
 PIP_EXT_WALL_K = 14.0               # prevents straight-stick hyperextension below POSTURE_PIP_LO
 DIP_WALL_K = 12.0
 MCP_LIFT_WALL_K = 26.0              # crisp dorsal arch barrier preventing cocked idle d4/d5 knuckles
-LAT_SOFT_WALL_K = 12.0              # firm long-finger (d2..d5) lateral discipline preventing d5 splay/claw
+LAT_SOFT_WALL_K = 26.0              # firm solo long-finger (d2..d5) lateral discipline
+LAT_SOFT_WALL_K_CHORD = 12.0        # multi-note chord long-finger lateral wall (plus wf_t relaxation)
 THUMB_LAT_SOFT_WALL_K = 3.2         # thumb CMC saddle joint naturally abducts 24-38 deg on spans without pulling off keys
 C2_HINGE_DELTA_DEG = 3.0            # C2 quadratic-to-linear barrier transition width (deg)
 
@@ -227,12 +234,15 @@ COL_LIG_SPAN_DEG = 28.0
 COL_LIG_SHRINK = 0.28
 COL_LIG_K = 4.5
 
-# Inter-finger web spread limits & even long-finger fan equalization (2-3 ~= 3-4 ~= 4-5)
-WEB_MAX_SPREAD_DEG = (92.0, 35.0, 33.0, 41.0)
+# Inter-finger web spread limits (SOLO vs MULTI-NOTE CHORD decoupled) & even fan
+WEB_MAX_SPREAD_DEG = (92.0, 20.0, 19.0, 22.0)
+WEB_MAX_SPREAD_CHORD_DEG = (92.0, 35.0, 33.0, 41.0)
 WEB_MIN_SPREAD_DEG = (26.5, -1.0, -1.0,  0.0)
 WEB_PREF_SPREAD_DEG = (36.5, 4.0,  4.0,  4.5)
-WEB_SPRING_WEIGHT = (3.5, 1.6, 1.6, 1.6)
-WEB_LIMIT_K = (18.0, 20.0, 20.0, 20.0)
+WEB_SPRING_WEIGHT = (3.5, 2.5, 2.5, 2.8)
+WEB_SPRING_WEIGHT_CHORD = (3.5, 1.6, 1.6, 1.6)
+WEB_LIMIT_K = (18.0, 28.0, 28.0, 30.0)
+WEB_LIMIT_K_CHORD = (18.0, 20.0, 20.0, 20.0)
 WEB_PINCH_K = 24.0
 WEB_FAN_EQ_W = 3.6                  # baseline even-fan stiffness equalizing idle long-finger webs
 WEB_FAN_EQ_WIDE_W = 3.8             # extra even-fan stiffness on wide spans so 2-3 ~= 3-4 ~= 4-5
@@ -255,11 +265,11 @@ JT_PIP_CASCADE_DEG = (0.0, 2.0, 1.8, 0.5)
 W_SCALES = (0.28, 0.035, 0.030, 16.0, 10.0, 8.0)
 # Single-source wrist preference weights (x, y, z, yaw, pitch, roll) & wide-span relaxation fractions
 # Liquid-supple wrist pitch + responsive co-linear yaw + compliant roll allow damped follow-through.
-WRIST_PREF_W = (2.40, 0.90, 7.8, 2.80, 2.10, 2.5)
+WRIST_PREF_W = (2.65, 0.90, 7.8, 3.20, 2.10, 2.9)
 WRIST_PREF_WIDE_REL = (0.0, 0.0, 0.72, 0.45, 0.52, 0.55)
 WRIST_PREF_IDLE_X = (85.0, 28.0)    # calm Fitts bell tracking during true leaps without yanking rapid ostinatos
 WRIST_PREF_IDLE_Z = (32.0, 12.0)    # calm free-air wrist Z guidance preventing post-release vertical pops
-PASS1_WRIST_PREF_W = (0.55, 0.85, 5.4, 2.30, 1.80, 1.8)
+PASS1_WRIST_PREF_W = (0.70, 0.85, 5.4, 2.50, 1.80, 2.1)
 PASS1_WRIST_PREF_WIDE_REL = (0.0, 0.0, 0.55, 0.45, 0.50, 0.50)
 
 # Anisotropic wrist temporal inertia (60 Hz coupled & 30 Hz Pass-1 warm-start):
@@ -270,7 +280,7 @@ PASS1_WRIST_PREF_WIDE_REL = (0.0, 0.0, 0.55, 0.45, 0.50, 0.50)
 #     the entire forearm/wrist in-and-out between consecutive notes
 #   - Liquid-supple Pitch + agile co-linear Yaw + compliant Roll pass causal spring-damper follow-through
 #     and forearm-arc swing without lag
-W_WD1 = (21.8, 64.0, 20.0, 0.24, 0.072, 0.17)
+W_WD1 = (22.2, 64.0, 20.0, 0.20, 0.072, 0.165)
 W_VKNEE = (0.85, 0.30, 0.18, 32.0, 70.0, 40.0)
 W_WD2 = (12.5, 26.0, 7.6, 0.075, 0.018, 0.052)
 W_WD3 = (0.145, 0.24, 0.115, 0.0015, 0.00040, 0.0010)  # Flash-Hogan Minimum-Jerk D3 (poised glide & damped wrist pitch/Z)
@@ -288,13 +298,18 @@ WRIST_YAW_ZETA = 0.80
 # Two-stage C2 shoulder arm-reach guard:
 #   - Soft cushion starts at 0.935*(l1+l2) (~138 deg elbow) before d(elbow_ang)/d(d) steepens
 #   - Hard singularity wall at 0.965*(l1+l2) (~149 deg elbow) prevents >158 deg extension & elbow snaps
-#     without pulling legitimate outer-register reaches (e.g. Eb7) off their keys
+#     without pulling legitimate outer-register reaches off their keys
 ARM_REACH_SOFT_RATIO = 0.935
-ARM_REACH_GUARD_K = 3200.0
+ARM_REACH_GUARD_K = 3000.0
 ARM_REACH_HINGE_DELTA_M = 0.012
 ARM_REACH_HARD_RATIO = 0.965
 ARM_REACH_HARD_K = 45000.0
 ARM_REACH_HARD_DELTA_M = 0.006
+
+# C2 analytical elbow-angle-rate guard (zero penalty below 370 deg/s; matches D2 scale to round >500 deg/s ballistic whips):
+ELBOW_VEL_GUARD_DEG_S = 370.0
+ELBOW_VEL_HINGE_DELTA_DEG_S = 35.0
+ELBOW_VEL_GUARD_K = 2.60
 
 # 60 Hz Coupled Spacetime LM stages:
 # Pass-1 30 Hz already converges exact ALM contact multipliers; running single-stage 60 Hz coupled LM

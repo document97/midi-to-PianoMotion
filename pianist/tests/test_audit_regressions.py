@@ -434,7 +434,7 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertGreater(float(ov['w_pref'][k_bot, 4] - ov['w_pref'][k_pre, 4]), 1.2)
         self.assertGreater(float(ov['q_pref'][k_bot, 2, 2] - ov['q_pref'][int(round(0.84 * 60)), 2, 2]), 2.5)
 
-        # P2: Arm-reach guard, pitch floor, pad clearance, and Furina petite-arm elbow angle bound
+        # P2: Arm-reach guard, pitch floor, pad clearance, and petite-arm elbow angle bound
         self.assertLess(cfg.ARM_REACH_SOFT_RATIO, cfg.ARM_REACH_HARD_RATIO)
         self.assertLessEqual(cfg.ARM_REACH_HARD_RATIO, 0.968)
         self.assertGreaterEqual(cfg.ARM_REACH_HARD_K, 40000.0)
@@ -483,18 +483,22 @@ class TestAuditRegressions(unittest.TestCase):
         bad_res = dict(
             collisions=dict(forearms=ep, hands=dict(frames=4, worst_mm=-12.4, episodes=[]),
                             arm_ik=dict(L=dict(arm_ok_false_frames=2), R=dict(arm_ok_false_frames=0))),
-            hands=dict(L=dict(n_notes=20, elbow=kin, sloppy=dict(wrong_key_pct=1.0, heavy_pen_pct=1.0)),
+            hands=dict(L=dict(n_notes=20, elbow=kin, sloppy=dict(wrong_key_pct=1.0, heavy_pen_pct=1.0),
+                              sideways_press=dict(solo_long_count=20, solo_skewed_count=4, solo_skewed_pct=20.0, all_long_count=30, all_severe_skew_count=3, all_severe_skew_pct=10.0)),
                        R=dict(n_notes=20, elbow=dict(frames_ge_177=0, vel_max_deg_s=180.0), sloppy=dict(wrong_key_pct=0.0, heavy_pen_pct=0.0))),
         )
         v_bad = evaluate_verdict(bad_res)
         self.assertEqual(v_bad['verdict'], 'FAIL')
         self.assertTrue(any('forearms_gap<0' in b for b in v_bad['breaches']))
         self.assertTrue(any('L_elbow_vel_max>500deg/s' in b for b in v_bad['breaches']))
+        self.assertTrue(any('L_solo_skewed_press>8%' in b for b in v_bad['breaches']))
+        self.assertTrue(any('L_severe_skewed_press>5%' in b for b in v_bad['breaches']))
 
         good_res = dict(
             collisions=dict(forearms=dict(frames=0, worst_mm=20.0, episodes=[]), hands=dict(frames=0, worst_mm=15.0, episodes=[]),
                             arm_ik=dict(L=dict(arm_ok_false_frames=0), R=dict(arm_ok_false_frames=0))),
-            hands=dict(L=dict(n_notes=20, elbow=dict(frames_ge_177=0, vel_max_deg_s=240.0), sloppy=dict(wrong_key_pct=1.2, heavy_pen_pct=1.0)),
+            hands=dict(L=dict(n_notes=20, elbow=dict(frames_ge_177=0, vel_max_deg_s=240.0), sloppy=dict(wrong_key_pct=1.2, heavy_pen_pct=1.0),
+                              sideways_press=dict(solo_long_count=20, solo_skewed_count=1, solo_skewed_pct=5.0, all_long_count=30, all_severe_skew_count=1, all_severe_skew_pct=3.3)),
                        R=dict(n_notes=20, elbow=dict(frames_ge_177=0, vel_max_deg_s=210.0), sloppy=dict(wrong_key_pct=0.5, heavy_pen_pct=0.5))),
         )
         self.assertEqual(evaluate_verdict(good_res)['verdict'], 'PASS')

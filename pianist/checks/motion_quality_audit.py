@@ -12,6 +12,10 @@
   3. Composure & Wrist Dynamics ("从容度"):
      Wrist speed, frantic %, 1s thrash, economy ratio, y_saw/z_pump/xz_loops/xy_loops, rot_vel, idle_vel.
   4. Key Mechanics, Strength x Curvature & Opening Smoothness.
+  5. Sideways-Skewed Pre-Press & Strike ("偏手后再按键"):
+     Active long-finger lateral splay (|q0| at pre-touch & press), neighbor lateral V-gap,
+     3D XZ side-poke & rolled-edge stab, bidirectional wrist radial/ulnar kink (exact 3D palm
+     vs forearm axis), wrist X lag, pre-touch skew confirmation, and top offender frames.
 
 Ends with an honest VERDICT: PASS / FAIL banner (exits with code 1 under ``--strict`` on FAIL).
 
@@ -367,6 +371,11 @@ def evaluate_verdict(res: dict) -> dict:
                 breaches.append(f"{h}_wrong_key>3%: {sl['wrong_key_pct']:.2f}%")
             if sl.get('heavy_pen_pct', 0.0) > 5.0:
                 breaches.append(f"{h}_heavy_pen>5%: {sl['heavy_pen_pct']:.2f}%")
+        sw = hd.get('sideways_press', {})
+        if sw.get('solo_long_count', 0) >= 10 and sw.get('solo_skewed_pct', 0.0) > 8.0:
+            breaches.append(f"{h}_solo_skewed_press>8%: {sw['solo_skewed_pct']:.1f}% ({sw.get('solo_skewed_count', 0)}/{sw['solo_long_count']})")
+        if sw.get('all_long_count', 0) >= 10 and sw.get('all_severe_skew_pct', 0.0) > 5.0:
+            breaches.append(f"{h}_severe_skewed_press>5%: {sw['all_severe_skew_pct']:.1f}% ({sw.get('all_severe_skew_count', 0)}/{sw['all_long_count']})")
 
     return dict(
         verdict='PASS' if not breaches else 'FAIL',
@@ -374,11 +383,310 @@ def evaluate_verdict(res: dict) -> dict:
     )
 
 
+def _audit_composure(
+    W6: np.ndarray,
+    Q: np.ndarray,
+    act_mask: np.ndarray,
+    note_cx_series: np.ndarray,
+    wdev_all: np.ndarray,
+    valid_fa_all: np.ndarray,
+    k_first: int,
+    k_last: int,
+    dt: float,
+    times: np.ndarray,
+    intro_s: float,
+    side: float,
+    play_roll_outward_deg: float,
+    play_pitch_floor_deg: float,
+) -> dict:
+    """Pillar 2: Wrist economy, oscillation/loop rates, idle finger calm, and bidirectional wrist deviation."""
+    Wp = W6[k_first:k_last]
+    v_xyz = np.linalg.norm(np.diff(Wp[:, :3], axis=0) / dt, axis=1)
+    v_rot = np.abs(np.diff(Wp[:, 3:], axis=0) / dt)  # (yaw, pitch, roll) deg/s
+    j_xyz = np.linalg.norm(np.diff(Wp[:, :3], n=3, axis=0) / (dt ** 3), axis=1) if len(Wp) > 4 else np.zeros(1)
+
+    win60 = max(2, int(round(1.0 / dt)))
+    step30 = max(1, win60 // 2)
+    thrash_windows = []
+    y_saw_windows = z_pump_windows = xz_loop_windows = xy_loop_windows = 0
+    max_y_osc_mm = max_z_osc_mm = 0.0
+    n_win_tot = 0
+    for s in range(0, max(0, len(Wp) - win60), step30):
+        n_win_tot += 1
+        seg3 = Wp[s:s + win60, :3] * 1000.0
+        dc3 = np.diff(seg3, axis=0)
+        path_x = float(np.sum(np.abs(dc3[:, 0])))
+        osc_x = path_x - abs(float(seg3[-1, 0] - seg3[0, 0]))
+        osc_y = float(np.sum(np.abs(dc3[:, 1]))) - abs(float(seg3[-1, 1] - seg3[0, 1]))
+        osc_z = float(np.sum(np.abs(dc3[:, 2]))) - abs(float(seg3[-1, 2] - seg3[0, 2]))
+        if osc_y > max_y_osc_mm:
+            max_y_osc_mm = osc_y
+        if osc_z > max_z_osc_mm:
+            max_z_osc_mm = osc_z
+        if osc_y > 80.0:
+            y_saw_windows += 1
+        if osc_z > 80.0:
+            z_pump_windows += 1
+        c3 = seg3 - seg3.mean(axis=0, keepdims=True)
+        cm3 = 0.5 * (c3[:-1] + c3[1:])
+        area_xz = abs(float(0.5 * np.sum(cm3[:, 0] * dc3[:, 2] - cm3[:, 2] * dc3[:, 0])))
+        area_xy = abs(float(0.5 * np.sum(cm3[:, 0] * dc3[:, 1] - cm3[:, 1] * dc3[:, 0])))
+        if area_xz > 600.0:
+            xz_loop_windows += 1
+        if area_xy > 600.0:
+            xy_loop_windows += 1
+        if osc_x > 180.0:
+            thrash_windows.append((
+                (k_first + s) // 2 + 1,
+                round(float(times[k_first + s]) - intro_s, 1),
+                round(path_x, 0),
+                round(osc_x, 0),
+            ))
+
+    valid_cx = np.where(np.isfinite(note_cx_series[k_first:k_last]))[0]
+    if len(valid_cx) >= 2:
+        cx_interp = np.interp(np.arange(len(Wp)), valid_cx, note_cx_series[k_first:k_last][valid_cx])
+        cx_sm = _smooth_1d(cx_interp, 0.35 / dt)
+        min_path = max(0.05, float(np.sum(np.abs(np.diff(cx_sm)))))
+        act_path = float(np.sum(np.abs(np.diff(Wp[:, 0]))))
+        econ_ratio = act_path / min_path
+    else:
+        econ_ratio = 1.0
+
+    dq = np.abs(np.diff(Q, axis=0) / dt)
+    idle_m = ~act_mask[1:]
+    idle_m[:k_first] = False
+    idle_m[k_last:] = False
+    idle_mcp_p95 = float(np.percentile(dq[:, :, 1][idle_m], 95)) if np.any(idle_m) else 0.0
+    idle_pip_p95 = float(np.percentile(dq[:, :, 2][idle_m], 95)) if np.any(idle_m) else 0.0
+    dq_mcp_play = dq[k_first:max(k_first + 1, min(len(dq), k_last)), 1:, 1]
+    mcp_vel_p99 = float(np.percentile(dq_mcp_play, 99)) if dq_mcp_play.size else 0.0
+    mcp_vel_max = float(np.max(dq_mcp_play)) if dq_mcp_play.size else 0.0
+    idle_long_m = ~act_mask[k_first:k_last, 1:]
+    q_mcp_long = Q[k_first:k_last, 1:, 1]
+    idle_mcp_over_2deg_pct = 100.0 * float(np.mean(q_mcp_long[idle_long_m] > 2.0)) if np.any(idle_long_m) else 0.0
+    valid_fa = valid_fa_all[k_first:k_last]
+    if np.any(valid_fa):
+        udev_p = wdev_all[k_first:k_last][valid_fa]
+        ulnar_dev_p95 = float(np.percentile(udev_p, 95))
+        ulnar_dev_max = float(np.max(udev_p))
+        radial_dev_p95 = float(np.percentile(-udev_p, 95))
+        radial_dev_max = float(np.max(-udev_p))
+    else:
+        ulnar_dev_p95 = ulnar_dev_max = radial_dev_p95 = radial_dev_max = 0.0
+    act_any_play = np.any(act_mask[k_first:k_last], axis=1)
+    roll_wall_pct = 100.0 * float(np.mean((side * Wp[:, 5]) >= (play_roll_outward_deg - 0.3))) if len(Wp) else 0.0
+    pit_floor_pct = 100.0 * float(np.mean(Wp[act_any_play, 4] <= (play_pitch_floor_deg + 0.3))) if np.any(act_any_play) else 0.0
+
+    return dict(
+        wrist_spd_p50=round(float(np.percentile(v_xyz, 50)), 3),
+        wrist_spd_p95=round(float(np.percentile(v_xyz, 95)), 3),
+        wrist_spd_p99=round(float(np.percentile(v_xyz, 99)), 3),
+        frantic_pct=round(100.0 * float(np.mean(v_xyz > 0.85)), 2),
+        thrash_1s_windows=len(thrash_windows),
+        thrash_rate_pct=round(100.0 * len(thrash_windows) / max(1, n_win_tot), 1),
+        thrash_max_osc_mm=round(max((x[3] for x in thrash_windows), default=0.0), 0),
+        y_saw_windows=y_saw_windows,
+        z_pump_windows=z_pump_windows,
+        xz_loop_windows=xz_loop_windows,
+        xy_loop_windows=xy_loop_windows,
+        max_y_osc_mm=round(max_y_osc_mm, 0),
+        max_z_osc_mm=round(max_z_osc_mm, 0),
+        wrist_economy_ratio=round(econ_ratio, 2),
+        yaw_vel_p95=round(float(np.percentile(v_rot[:, 0], 95)), 1),
+        pitch_vel_p95=round(float(np.percentile(v_rot[:, 1], 95)), 1),
+        roll_vel_p95=round(float(np.percentile(v_rot[:, 2], 95)), 1),
+        wrist_jerk_p95=round(float(np.percentile(j_xyz, 95)), 1),
+        idle_mcp_vel_p95=round(idle_mcp_p95, 1),
+        idle_pip_vel_p95=round(idle_pip_p95, 1),
+        ulnar_dev_p95_deg=round(ulnar_dev_p95, 2),
+        ulnar_dev_max_deg=round(ulnar_dev_max, 2),
+        radial_dev_p95_deg=round(radial_dev_p95, 2),
+        radial_dev_max_deg=round(radial_dev_max, 2),
+        roll_wall_pct=round(roll_wall_pct, 2),
+        pit_floor_pct=round(pit_floor_pct, 2),
+        mcp_vel_p99=round(mcp_vel_p99, 1),
+        mcp_vel_max=round(mcp_vel_max, 1),
+        idle_mcp_over_2deg_pct=round(idle_mcp_over_2deg_pct, 2),
+        top_thrash=sorted(thrash_windows, key=lambda x: x[3], reverse=True)[:4],
+    )
+
+
+def _audit_opening(
+    W6: np.ndarray,
+    Q: np.ndarray,
+    pen_mm: np.ndarray,
+    hnotes: list[dict],
+    h: str,
+    rig,
+    g,
+    a,
+    times: np.ndarray,
+    dt: float,
+    k_first: int,
+    intro_s: float,
+    bed_front_y: float | None,
+    bed_bottom_z: float | None,
+) -> dict:
+    """Pillar 4: Opening arc smoothness, handoff jerk, and 3D thigh/keybed clearance."""
+    from performer.livelier_faster_rewrite import kernels
+    from performer.lap_contact import thigh_slope_deg as _lap_slope_deg
+
+    T = len(times)
+    w_spd_all = np.linalg.norm(np.diff(W6[:, :3], axis=0) / dt, axis=1)
+    w_jrk_all = np.linalg.norm(np.diff(W6[:, :3], n=3, axis=0) / (dt ** 3), axis=1)
+    q_jrk_all = np.max(np.abs(np.diff(Q, n=3, axis=0) / (dt ** 3)), axis=(1, 2))
+    moving_pre = np.where(w_spd_all[:max(1, k_first)] > 0.005)[0]
+    k_leave = int(moving_pre[0]) if len(moving_pre) > 0 else 0
+    k_pure_end = max(k_leave + 1, k_first - int(round(0.15 / dt)))
+    k_ho0 = max(0, k_first - int(round(0.25 / dt)))
+    k_ho1 = min(len(w_jrk_all), k_first + int(round(0.10 / dt)))
+    pure_intro_wj = float(w_jrk_all[k_leave:min(len(w_jrk_all), k_pure_end)].max()) if k_pure_end > k_leave else 0.0
+    handoff_wj = float(w_jrk_all[k_ho0:k_ho1].max()) if k_ho1 > k_ho0 else 0.0
+    pure_intro_qj = float(q_jrk_all[k_leave:min(len(q_jrk_all), k_pure_end)].max()) if k_pure_end > k_leave else 0.0
+
+    intro_kb_frames = intro_th_frames = 0
+    intro_kb_max_mm = intro_th_max_mm = 0.0
+    intro_land_pen_mm = float(pen_mm[max(0, k_first - 4):min(T, k_first + 10)].max()) if k_first < T else 0.0
+    clr_pack = (g.packed['clr_n'], g.packed['clr_w'], g.packed['clr_loc'], g.packed['clr_static'])
+    R_rest = kernels.palm_rot3(W6[0, 3], W6[0, 4], W6[0, 5], *a[:4])
+    rest_d_z = np.zeros(5, dtype=np.float64)
+    rest_d_y = np.zeros(5, dtype=np.float64)
+    for di_r in range(5):
+        m0r, m1r, m2r = kernels.finger_local_mats(di_r, Q[0, di_r, 0], Q[0, di_r, 1], Q[0, di_r, 2], Q[0, di_r, 3], True, *a[4:17])
+        ptsr = kernels.eval_skin_world(di_r, m0r, m1r, m2r, R_rest, W6[0, :3], *clr_pack)
+        rest_d_z[di_r] = float(ptsr[:, 2].min())
+        rest_d_y[di_r] = float(ptsr[:, 1].mean())
+    th_slope = max(0.0, -np.tan(np.radians(float(_lap_slope_deg(h, rig, default=12.0)))))
+    t_first_touch = min(float(hnotes[0].get('touch', hnotes[0]['start'] - 0.055)), float(hnotes[0]['start']) - 0.055) + intro_s
+    k_intro_lim = max(0, min(T, int(np.searchsorted(times, t_first_touch, side='left'))))
+    white_top_h = float(g.white_top_z)
+    for ki in range(k_leave, k_intro_lim):
+        Ri = kernels.palm_rot3(W6[ki, 3], W6[ki, 4], W6[ki, 5], *a[:4])
+        kb_p = th_p = 0.0
+        for di_r in range(5):
+            m0i, m1i, m2i = kernels.finger_local_mats(di_r, Q[ki, di_r, 0], Q[ki, di_r, 1], Q[ki, di_r, 2], Q[ki, di_r, 3], True, *a[4:17])
+            ptsi = kernels.eval_skin_world(di_r, m0i, m1i, m2i, Ri, W6[ki, :3], *clr_pack)
+            if bed_front_y is not None and bed_bottom_z is not None:
+                in_y = ptsi[:, 1] - bed_front_y
+                blw_t = white_top_h - ptsi[:, 2]
+                abv_b = ptsi[:, 2] - bed_bottom_z
+                msk = (in_y > 0.0) & (blw_t > 0.0) & (abv_b > 0.0)
+                if np.any(msk):
+                    pd = float(np.minimum(np.minimum(in_y[msk], blw_t[msk]), abv_b[msk]).max()) * 1000.0
+                    if pd > kb_p:
+                        kb_p = pd
+            dy_back = np.maximum(0.0, rest_d_y[di_r] - ptsi[:, 1])
+            th_surf_z = rest_d_z[di_r] + dy_back * max(th_slope, 0.22)
+            tp = float((th_surf_z - ptsi[:, 2]).max()) * 1000.0
+            if tp > th_p and float(W6[ki, 1]) < float(W6[0, 1]) - 0.004:
+                th_p = tp
+        if kb_p > 1.0:
+            intro_kb_frames += 1
+            if kb_p > intro_kb_max_mm:
+                intro_kb_max_mm = kb_p
+        if th_p > 1.5:
+            intro_th_frames += 1
+            if th_p > intro_th_max_mm:
+                intro_th_max_mm = th_p
+
+    return dict(
+        pure_intro_w_jerk_max=round(pure_intro_wj, 1),
+        handoff_w_jerk_max=round(handoff_wj, 1),
+        pure_intro_q_jerk_max=round(pure_intro_qj, 0),
+        intro_keybed_clip_frames=intro_kb_frames,
+        intro_keybed_clip_max_mm=round(intro_kb_max_mm, 1),
+        intro_thigh_clip_frames=intro_th_frames,
+        intro_thigh_clip_max_mm=round(intro_th_max_mm, 1),
+        intro_land_pen_max_mm=round(intro_land_pen_mm, 1),
+    )
+
+
+def _summarize_sideways_press(
+    sw_solo_rows: list,
+    sw_all_long_rows: list,
+    sw_offenders: list,
+    sw_all_wdev_gt15: int,
+    sw_solo_d1_kink: int,
+    sw_solo_d1_n: int,
+) -> dict:
+    """Pillar 5: Aggregate solo and all-note sideways-skewed press metrics and ranked offenders."""
+    sw_solo_arr = np.array(sw_solo_rows, dtype=np.float64) if sw_solo_rows else np.zeros((0, 16), dtype=np.float64)
+    sw_all_arr = np.array(sw_all_long_rows, dtype=np.float64) if sw_all_long_rows else np.zeros((0, 16), dtype=np.float64)
+    n_solo_l = len(sw_solo_arr)
+    n_all_l = len(sw_all_arr)
+    if n_solo_l > 0:
+        solo_skew_m = sw_solo_arr[:, 13] > 0.5
+        solo_skew_cnt = int(solo_skew_m.sum())
+        solo_pre_skew_pct = round(100.0 * float(np.mean(sw_solo_arr[solo_skew_m, 15] > 0.5)), 1) if solo_skew_cnt > 0 else 0.0
+        solo_q0_p95 = round(float(np.percentile(sw_solo_arr[:, 0], 95)), 1)
+        solo_q0_max = round(float(np.max(sw_solo_arr[:, 0])), 1)
+        solo_web_p95 = round(float(np.percentile(sw_solo_arr[:, 2], 95)), 1)
+        solo_web_max = round(float(np.max(sw_solo_arr[:, 2])), 1)
+        solo_xz_p95 = round(float(np.percentile(sw_solo_arr[:, 6], 95)), 1)
+        solo_lag_p50 = round(float(np.median(sw_solo_arr[:, 7])), 1)
+        solo_lag_p90 = round(float(np.percentile(sw_solo_arr[:, 7], 90)), 1)
+        solo_splay_pct = round(100.0 * float(np.mean(sw_solo_arr[:, 8] > 0.5)), 1)
+        solo_vgap_pct = round(100.0 * float(np.mean(sw_solo_arr[:, 9] > 0.5)), 1)
+        solo_roll_stab_pct = round(100.0 * float(np.mean(sw_solo_arr[:, 10] > 0.5)), 1)
+        solo_kink_pct = round(100.0 * float(np.mean(sw_solo_arr[:, 11] > 0.5)), 1)
+        solo_twist_pct = round(100.0 * float(np.mean(sw_solo_arr[:, 12] > 0.5)), 1)
+        solo_skew_pct = round(100.0 * solo_skew_cnt / n_solo_l, 1)
+    else:
+        solo_skew_cnt = 0
+        solo_pre_skew_pct = solo_q0_p95 = solo_q0_max = solo_web_p95 = solo_web_max = 0.0
+        solo_xz_p95 = solo_lag_p50 = solo_lag_p90 = 0.0
+        solo_splay_pct = solo_vgap_pct = solo_roll_stab_pct = solo_kink_pct = solo_twist_pct = solo_skew_pct = 0.0
+
+    if n_all_l > 0:
+        all_sev_m = sw_all_arr[:, 14] > 0.5
+        all_sev_cnt = int(all_sev_m.sum())
+        all_sev_pct = round(100.0 * all_sev_cnt / n_all_l, 1)
+        all_pre_skew_pct = round(100.0 * float(np.mean(sw_all_arr[all_sev_m, 15] > 0.5)), 1) if all_sev_cnt > 0 else 0.0
+        all_q0_gt16_pct = round(100.0 * float(np.mean(sw_all_arr[:, 0] > 16.0)), 1)
+        all_web_gt20_pct = round(100.0 * float(np.mean(sw_all_arr[:, 2] > 20.0)), 1)
+        all_kink_gt15_pct = round(100.0 * float(np.mean(np.abs(sw_all_arr[:, 4]) > 15.0)), 1)
+    else:
+        all_sev_cnt = 0
+        all_sev_pct = all_pre_skew_pct = all_q0_gt16_pct = all_web_gt20_pct = all_kink_gt15_pct = 0.0
+
+    sw_offenders.sort(key=lambda x: x[0], reverse=True)
+    return dict(
+        solo_long_count=n_solo_l,
+        solo_skewed_count=solo_skew_cnt,
+        solo_skewed_pct=solo_skew_pct,
+        solo_pre_skewed_pct=solo_pre_skew_pct,
+        solo_splay_pct=solo_splay_pct,
+        solo_vgap_pct=solo_vgap_pct,
+        solo_roll_stab_pct=solo_roll_stab_pct,
+        solo_wrist_kink_pct=solo_kink_pct,
+        solo_pre_twist_pct=solo_twist_pct,
+        solo_q0_p95_deg=solo_q0_p95,
+        solo_q0_max_deg=solo_q0_max,
+        solo_web_p95_deg=solo_web_p95,
+        solo_web_max_deg=solo_web_max,
+        solo_xz_poke_p95_deg=solo_xz_p95,
+        solo_wrist_lag_p50_mm=solo_lag_p50,
+        solo_wrist_lag_p90_mm=solo_lag_p90,
+        all_long_count=n_all_l,
+        all_severe_skew_count=all_sev_cnt,
+        all_severe_skew_pct=all_sev_pct,
+        all_severe_pre_skewed_pct=all_pre_skew_pct,
+        all_q0_gt16_pct=all_q0_gt16_pct,
+        all_web_gt20_pct=all_web_gt20_pct,
+        all_wrist_kink_gt15_pct=all_kink_gt15_pct,
+        all_notes_wdev_gt15_count=sw_all_wdev_gt15,
+        solo_d1_kink_count=sw_solo_d1_kink,
+        solo_d1_count=sw_solo_d1_n,
+        top_offenders=[r[1:] for r in sw_offenders[:8]],
+    )
+
+
 def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
     run_dir = Path(run_dir)
     m = np.load(run_dir / 'motion.npz', allow_pickle=True)
-    pl = json.loads((run_dir / 'plan.json').read_text(encoding='utf-8'))
-    rep = json.loads((run_dir / 'report.json').read_text(encoding='utf-8'))
+    pl = json.loads((run_dir / 'plan.json').read_text(encoding='utf-8-sig'))
+    rep = json.loads((run_dir / 'report.json').read_text(encoding='utf-8-sig'))
     diag_path = run_dir / 'diagnostics.npz'
     diag = np.load(diag_path, allow_pickle=True) if diag_path.exists() else None
     te_path = run_dir / 'torso_elbows.npz'
@@ -522,6 +830,57 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
         slow_d_lift, slow_d_pip, slow_d_wz, slow_d_pit = [], [], [], []
         h_starts = [float(rn['start']) for rn in hnotes]
 
+        # Precompute exact 3D palm-vs-forearm bidirectional wrist deviation (+ulnar, -radial),
+        # neutral per-digit fingertip X offsets (for wrist lateral lag), and rig web calibration.
+        from performer.livelier_faster_rewrite.config import (
+            PLAY_PITCH_FLOOR_DEG,
+            PLAY_PITCH_NOMINAL_DEG,
+            PLAY_ROLL_NOMINAL_DEG,
+            PLAY_ROLL_OUTWARD_DEG,
+            SHAPE_CURVED,
+        )
+        m0_mid_ref, _, _ = kernels.finger_local_mats(2, 0.0, 0.0, 0.0, 0.0, True, *a[4:17])
+        mcp3_loc = m0_mid_ref[:3, 3].copy()
+        R_nom_h = kernels.palm_rot3(0.0, PLAY_PITCH_NOMINAL_DEG, PLAY_ROLL_NOMINAL_DEG * side, *a[:4])
+        nom_dx_h = np.zeros(5, dtype=np.float64)
+        for di_n in range(5):
+            qa_n = SHAPE_CURVED[di_n + 1]
+            m0n, m1n, m2n = kernels.finger_local_mats(di_n, qa_n[0], qa_n[1], qa_n[2], qa_n[3], True, *a[4:17])
+            ptsn = kernels.eval_skin_world(di_n, m0n, m1n, m2n, R_nom_h, np.zeros(3, dtype=np.float64), *a[17:21])
+            nom_dx_h[di_n] = kernels.boltzmann_pad_contact(ptsn, 0.0015)[0]
+        w_rest_h = g.packed['web_rest']
+        w_slope_h = g.packed['web_slope']
+        w_sign_h = g.packed['web_wsign']
+        roll_out_all = side * W6[:, 5]
+        has_arm_w = (f'{h}_arm_world' in m.files) and (m[f'{h}_arm_world'].shape[0] == T)
+        wdev_all = np.zeros(T, dtype=np.float64)
+        valid_fa_all = np.zeros(T, dtype=bool)
+        if has_arm_w:
+            el_all = np.asarray(m[f'{h}_arm_world'], dtype=np.float64)[:, 1, :]
+            fx_all = W6[:, 0] - el_all[:, 0]
+            fy_all = W6[:, 1] - el_all[:, 1]
+            valid_fa_all = fy_all > 0.03
+            fyaw_all = np.degrees(np.arctan2(fx_all, np.maximum(fy_all, 1e-4)))
+            for kf in range(T):
+                if valid_fa_all[kf]:
+                    Rf = kernels.palm_rot3(W6[kf, 3], W6[kf, 4], W6[kf, 5], *a[:4])
+                    vp = Rf @ mcp3_loc
+                    pxy = float(np.degrees(np.arctan2(vp[0], max(vp[1], 1e-4))))
+                    wdev_all[kf] = side * (pxy - float(fyaw_all[kf]))
+
+        # Pre-index per-note physical active windows [t_st - 0.025, t_rel + 0.010] to distinguish
+        # pure solo single-finger strikes (n_sim == 1) from chords & held-overlap spans (n_sim >= 2).
+        h_win_st = np.array([float(rn['start']) + intro_s for rn in hnotes], dtype=np.float64)
+        h_win_rel = np.array([float(rn.get('key_release', rn['physical_release'])) + intro_s for rn in hnotes], dtype=np.float64)
+
+        # Pillar 5 ("偏手后再按键") accumulators
+        sw_solo_rows = []
+        sw_all_long_rows = []
+        sw_all_wdev_gt15 = 0
+        sw_solo_d1_kink = 0
+        sw_solo_d1_n = 0
+        sw_offenders = []
+
         act_mask = np.zeros((T, 5), dtype=bool)
         note_cx_series = np.full(T, np.nan, dtype=np.float64)
 
@@ -562,6 +921,102 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
             )
             pts = kernels.eval_skin_world(di, m0, m1, m2, R, W6[k_st, :3], *a[17:21])
             cx, cy, cz, _ = kernels.boltzmann_pad_contact(pts, 0.0015)
+
+            # --- Pillar 5: Sideways-Skewed Pre-Press & Strike ("偏手后再按键") ---
+            t_st_k = float(times[k_st])
+            n_sim = int(np.sum((h_win_st - 0.030 <= t_st_k) & (h_win_rel + 0.010 >= t_st_k)))
+            is_solo = (n_sim <= 1)
+            # True visual key-contact onset frame k_ct (before keybed depression begins)
+            k_ct = max(0, k_st - 3)
+            if p in kp_idx and k_st > 0:
+                kd_p = kd[:, kp_idx[p]]
+                k_scan = k_st
+                while k_scan > max(0, k_st - 8) and kd_p[k_scan] > 0.0005:
+                    k_scan -= 1
+                k_ct = min(k_st, k_scan)
+            k_pre_sw = max(0, k_ct - 6)
+
+            q0_st = abs(float(Q[k_st, di, 0]))
+            q0_ct = abs(float(Q[k_ct, di, 0]))
+            wdev_st = float(wdev_all[k_st]) if valid_fa_all[k_st] else 0.0
+            wdev_ct = float(wdev_all[k_ct]) if valid_fa_all[k_ct] else 0.0
+            wdev_pr = float(wdev_all[k_pre_sw]) if valid_fa_all[k_pre_sw] else wdev_st
+            dwdev_pre = abs(wdev_st - wdev_pr)
+            roll_st = float(roll_out_all[k_st])
+            roll_ct = float(roll_out_all[k_ct])
+            p_mcp_w = R @ m0[:3, 3] + W6[k_st, :3]
+            dz_mcp = max(float(p_mcp_w[2]) - float(cz), 0.010)
+            xz_poke = float(np.degrees(np.arctan2(abs(float(cx) - float(p_mcp_w[0])), dz_mcp)))
+            lag_mm = abs(kx_mid - float(nom_dx_h[di]) - float(W6[k_st, 0])) * 1000.0
+            if abs(wdev_st) > 15.0:
+                sw_all_wdev_gt15 += 1
+
+            if di == 0:
+                if is_solo:
+                    sw_solo_d1_n += 1
+                    if abs(wdev_st) > 15.0:
+                        sw_solo_d1_kink += 1
+            else:
+                webs_n = []
+                if di >= 2:
+                    pa_w = di - 1
+                    webs_n.append(float(w_rest_h[pa_w] + w_slope_h[pa_w] * (w_sign_h[di] * Q[k_st, di, 0] - w_sign_h[di - 1] * Q[k_st, di - 1, 0])))
+                if di <= 3:
+                    pa_w = di
+                    webs_n.append(float(w_rest_h[pa_w] + w_slope_h[pa_w] * (w_sign_h[di + 1] * Q[k_st, di + 1, 0] - w_sign_h[di] * Q[k_st, di, 0])))
+                adj_web = max(webs_n) if webs_n else 0.0
+
+                fl_splay = (q0_st > 14.0) or ((q0_st > 11.5) and (xz_poke > 24.0))
+                fl_vgap = (adj_web > 16.0)
+                fl_roll_stab = (roll_st > 13.5) and (q0_st > 10.0)
+                fl_kink = (abs(wdev_st) > 15.0)
+                fl_pre_twist = (dwdev_pre > 12.0) and ((abs(wdev_st) > 12.0) or (q0_st > 12.0))
+                fl_solo_skew = fl_splay or fl_vgap or fl_roll_stab or fl_kink
+                fl_severe = (
+                    (q0_st > 18.0) or (adj_web > 20.0)
+                    or ((roll_st > 14.5) and (q0_st > 14.0))
+                    or (abs(wdev_st) > 17.0)
+                )
+                pre_skewed = (q0_ct > 10.0) or (abs(wdev_ct) > 12.0) or ((roll_ct > 13.0) and (q0_ct > 8.0))
+                sw_row = (
+                    q0_st, q0_ct, adj_web, roll_st, wdev_st, dwdev_pre, xz_poke, lag_mm,
+                    1.0 if fl_splay else 0.0,
+                    1.0 if fl_vgap else 0.0,
+                    1.0 if fl_roll_stab else 0.0,
+                    1.0 if fl_kink else 0.0,
+                    1.0 if fl_pre_twist else 0.0,
+                    1.0 if fl_solo_skew else 0.0,
+                    1.0 if fl_severe else 0.0,
+                    1.0 if pre_skewed else 0.0,
+                )
+                sw_all_long_rows.append(sw_row)
+                if is_solo:
+                    sw_solo_rows.append(sw_row)
+                if (is_solo and fl_solo_skew) or fl_severe:
+                    tags = []
+                    if fl_splay:
+                        tags.append('SPLAY')
+                    if fl_vgap:
+                        tags.append('VGAP')
+                    if fl_roll_stab:
+                        tags.append('ROLL')
+                    if fl_kink:
+                        tags.append('ULN' if wdev_st > 0 else 'RAD')
+                    if fl_pre_twist:
+                        tags.append('TWIST')
+                    sev_score = (
+                        (q0_st / 14.0) + (max(0.0, adj_web - 10.0) / 10.0)
+                        + (abs(wdev_st) / 15.0) + (max(0.0, xz_poke - 20.0) / 20.0)
+                        + (0.35 if is_solo else 0.0)
+                    )
+                    sw_offenders.append((
+                        sev_score, k_st // 2 + 1, round(t_st_k - intro_s, 2),
+                        'SOLO' if is_solo else f'SIM{n_sim}',
+                        di + 1, _p2n(p),
+                        round(q0_st, 1), round(adj_web, 1), round(roll_st, 1),
+                        round(wdev_st, 1), round(xz_poke, 1), round(lag_mm, 0),
+                        '+'.join(tags),
+                    ))
 
             dx_out = max(0.0, kx0 - cx, cx - kx1) * 1000.0
             dy_out = max(0.0, ky0 - cy, cy - ky1) * 1000.0
@@ -623,163 +1078,17 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
                     slow_d_wz.append(float((W6[k_st, 2] - W6[k_t0, 2]) * 1000.0))
                     slow_d_pit.append(float(W6[k_st, 4] - W6[k_t0, 4]))
 
-        # --- Pillar 2: Composure & Economy ("从容度") ---
-        Wp = W6[k_first:k_last]
-        v_xyz = np.linalg.norm(np.diff(Wp[:, :3], axis=0) / dt, axis=1)
-        v_rot = np.abs(np.diff(Wp[:, 3:], axis=0) / dt)  # (yaw, pitch, roll) deg/s
-        j_xyz = np.linalg.norm(np.diff(Wp[:, :3], n=3, axis=0) / (dt ** 3), axis=1) if len(Wp) > 4 else np.zeros(1)
-
-        win60 = max(2, int(round(1.0 / dt)))
-        step30 = max(1, win60 // 2)
-        thrash_windows = []
-        y_saw_windows = 0
-        z_pump_windows = 0
-        xz_loop_windows = 0
-        xy_loop_windows = 0
-        max_y_osc_mm = 0.0
-        max_z_osc_mm = 0.0
-        n_win_tot = 0
-        for s in range(0, max(0, len(Wp) - win60), step30):
-            n_win_tot += 1
-            seg3 = Wp[s:s + win60, :3] * 1000.0
-            dc3 = np.diff(seg3, axis=0)
-            path_x = float(np.sum(np.abs(dc3[:, 0])))
-            net_x = abs(float(seg3[-1, 0] - seg3[0, 0]))
-            osc_x = path_x - net_x
-            osc_y = float(np.sum(np.abs(dc3[:, 1]))) - abs(float(seg3[-1, 1] - seg3[0, 1]))
-            osc_z = float(np.sum(np.abs(dc3[:, 2]))) - abs(float(seg3[-1, 2] - seg3[0, 2]))
-            if osc_y > max_y_osc_mm:
-                max_y_osc_mm = osc_y
-            if osc_z > max_z_osc_mm:
-                max_z_osc_mm = osc_z
-            if osc_y > 80.0:
-                y_saw_windows += 1
-            if osc_z > 80.0:
-                z_pump_windows += 1
-            c3 = seg3 - seg3.mean(axis=0, keepdims=True)
-            cm3 = 0.5 * (c3[:-1] + c3[1:])
-            area_xz = abs(float(0.5 * np.sum(cm3[:, 0] * dc3[:, 2] - cm3[:, 2] * dc3[:, 0])))
-            area_xy = abs(float(0.5 * np.sum(cm3[:, 0] * dc3[:, 1] - cm3[:, 1] * dc3[:, 0])))
-            if area_xz > 600.0:
-                xz_loop_windows += 1
-            if area_xy > 600.0:
-                xy_loop_windows += 1
-            if osc_x > 180.0:
-                thrash_windows.append((
-                    (k_first + s) // 2 + 1,
-                    round(float(times[k_first + s]) - intro_s, 1),
-                    round(path_x, 0),
-                    round(osc_x, 0),
-                ))
-
-        # Wrist X economy ratio vs 0.35s smoothed active-note centroid X path
-        valid_cx = np.where(np.isfinite(note_cx_series[k_first:k_last]))[0]
-        if len(valid_cx) >= 2:
-            cx_interp = np.interp(np.arange(len(Wp)), valid_cx, note_cx_series[k_first:k_last][valid_cx])
-            cx_sm = _smooth_1d(cx_interp, 0.35 / dt)
-            min_path = max(0.05, float(np.sum(np.abs(np.diff(cx_sm)))))
-            act_path = float(np.sum(np.abs(np.diff(Wp[:, 0]))))
-            econ_ratio = act_path / min_path
-        else:
-            econ_ratio = 1.0
-
-        dq = np.abs(np.diff(Q, axis=0) / dt)
-        idle_m = ~act_mask[1:]
-        idle_m[:k_first] = False
-        idle_m[k_last:] = False
-        idle_mcp_p95 = float(np.percentile(dq[:, :, 1][idle_m], 95)) if np.any(idle_m) else 0.0
-        idle_pip_p95 = float(np.percentile(dq[:, :, 2][idle_m], 95)) if np.any(idle_m) else 0.0
-        dq_mcp_play = dq[k_first:max(k_first + 1, min(len(dq), k_last)), 1:, 1]
-        mcp_vel_p99 = float(np.percentile(dq_mcp_play, 99)) if dq_mcp_play.size else 0.0
-        mcp_vel_max = float(np.max(dq_mcp_play)) if dq_mcp_play.size else 0.0
-        idle_long_m = ~act_mask[k_first:k_last, 1:]
-        q_mcp_long = Q[k_first:k_last, 1:, 1]
-        idle_mcp_over_2deg_pct = 100.0 * float(np.mean(q_mcp_long[idle_long_m] > 2.0)) if np.any(idle_long_m) else 0.0
-        # Wrist ulnar deviation, roll wall-clip, and pitch floor-clip during playing span
-        from performer.livelier_faster_rewrite.config import PLAY_PITCH_FLOOR_DEG, PLAY_ROLL_OUTWARD_DEG
-        if f'{h}_arm_world' in m.files:
-            el_p = np.asarray(m[f'{h}_arm_world'], dtype=np.float64)[k_first:k_last, 1, :]
-            fx_p = Wp[:, 0] - el_p[:, 0]
-            fy_p = Wp[:, 1] - el_p[:, 1]
-            valid_fa = fy_p > 0.03
-            if np.any(valid_fa):
-                fyaw_p = np.degrees(np.arctan2(fx_p[valid_fa], fy_p[valid_fa]))
-                udev_p = side * (-(Wp[valid_fa, 3] + fyaw_p))
-                ulnar_dev_p95 = float(np.percentile(udev_p, 95))
-                ulnar_dev_max = float(np.max(udev_p))
-            else:
-                ulnar_dev_p95 = ulnar_dev_max = 0.0
-        else:
-            ulnar_dev_p95 = ulnar_dev_max = 0.0
-        act_any_play = np.any(act_mask[k_first:k_last], axis=1)
-        roll_wall_pct = 100.0 * float(np.mean((side * Wp[:, 5]) >= (PLAY_ROLL_OUTWARD_DEG - 0.3))) if len(Wp) else 0.0
-        pit_floor_pct = 100.0 * float(np.mean(Wp[act_any_play, 4] <= (PLAY_PITCH_FLOOR_DEG + 0.3))) if np.any(act_any_play) else 0.0
-
-        # --- Pillar 4: Opening Smoothness ("起手式顺滑度") ---
-        w_spd_all = np.linalg.norm(np.diff(W6[:, :3], axis=0) / dt, axis=1)
-        w_jrk_all = np.linalg.norm(np.diff(W6[:, :3], n=3, axis=0) / (dt ** 3), axis=1)
-        q_jrk_all = np.max(np.abs(np.diff(Q, n=3, axis=0) / (dt ** 3)), axis=(1, 2))
-        moving_pre = np.where(w_spd_all[:max(1, k_first)] > 0.005)[0]
-        k_leave = int(moving_pre[0]) if len(moving_pre) > 0 else 0
-        k_pure_end = max(k_leave + 1, k_first - int(round(0.15 / dt)))
-        k_ho0 = max(0, k_first - int(round(0.25 / dt)))
-        k_ho1 = min(len(w_jrk_all), k_first + int(round(0.10 / dt)))
-        pure_intro_wj = float(w_jrk_all[k_leave:min(len(w_jrk_all), k_pure_end)].max()) if k_pure_end > k_leave else 0.0
-        handoff_wj = float(w_jrk_all[k_ho0:k_ho1].max()) if k_ho1 > k_ho0 else 0.0
-        pure_intro_qj = float(q_jrk_all[k_leave:min(len(q_jrk_all), k_pure_end)].max()) if k_pure_end > k_leave else 0.0
-
-        # Intro 3D finger clearance check vs piano keybed box & sloped thigh/lap surface
-        intro_kb_frames = 0
-        intro_kb_max_mm = 0.0
-        intro_th_frames = 0
-        intro_th_max_mm = 0.0
-        intro_land_pen_mm = float(pen_mm[max(0, k_first - 4):min(T, k_first + 10)].max()) if k_first < T else 0.0
-        # Reference lap rest Z/Y per digit at frame 0 (full finger clr skin: dorsal knuckles + palmar pads)
-        clr_pack = (g.packed['clr_n'], g.packed['clr_w'], g.packed['clr_loc'], g.packed['clr_static'])
-        R_rest = kernels.palm_rot3(W6[0, 3], W6[0, 4], W6[0, 5], *a[:4])
-        rest_d_z = np.zeros(5, dtype=np.float64)
-        rest_d_y = np.zeros(5, dtype=np.float64)
-        for di_r in range(5):
-            m0r, m1r, m2r = kernels.finger_local_mats(di_r, Q[0, di_r, 0], Q[0, di_r, 1], Q[0, di_r, 2], Q[0, di_r, 3], True, *a[4:17])
-            ptsr = kernels.eval_skin_world(di_r, m0r, m1r, m2r, R_rest, W6[0, :3], *clr_pack)
-            rest_d_z[di_r] = float(ptsr[:, 2].min())
-            rest_d_y[di_r] = float(ptsr[:, 1].mean())
-        from performer.lap_contact import thigh_slope_deg as _lap_slope_deg
-        th_slope = max(0.0, -np.tan(np.radians(float(_lap_slope_deg(h, rig, default=12.0)))))
-        t_first_touch = min(float(hnotes[0].get('touch', hnotes[0]['start'] - 0.055)), float(hnotes[0]['start']) - 0.055) + intro_s
-        k_intro_lim = max(0, min(T, int(np.searchsorted(times, t_first_touch, side='left'))))
-        white_top_h = float(g.white_top_z)
-        for ki in range(k_leave, k_intro_lim):
-            Ri = kernels.palm_rot3(W6[ki, 3], W6[ki, 4], W6[ki, 5], *a[:4])
-            kb_p = 0.0
-            th_p = 0.0
-            for di_r in range(5):
-                m0i, m1i, m2i = kernels.finger_local_mats(di_r, Q[ki, di_r, 0], Q[ki, di_r, 1], Q[ki, di_r, 2], Q[ki, di_r, 3], True, *a[4:17])
-                ptsi = kernels.eval_skin_world(di_r, m0i, m1i, m2i, Ri, W6[ki, :3], *clr_pack)
-                if bed_front_y is not None and bed_bottom_z is not None:
-                    in_y = ptsi[:, 1] - bed_front_y
-                    blw_t = white_top_h - ptsi[:, 2]
-                    abv_b = ptsi[:, 2] - bed_bottom_z
-                    msk = (in_y > 0.0) & (blw_t > 0.0) & (abv_b > 0.0)
-                    if np.any(msk):
-                        pd = float(np.minimum(np.minimum(in_y[msk], blw_t[msk]), abv_b[msk]).max()) * 1000.0
-                        if pd > kb_p:
-                            kb_p = pd
-                # Sloped thigh plane check when hand moves backward over thigh (y < rest_d_y)
-                dy_back = np.maximum(0.0, rest_d_y[di_r] - ptsi[:, 1])
-                # Thigh surface rises along -Y by th_slope; add conservative curvature rise
-                th_surf_z = rest_d_z[di_r] + dy_back * max(th_slope, 0.22)
-                tp = float((th_surf_z - ptsi[:, 2]).max()) * 1000.0
-                if tp > th_p and float(W6[ki, 1]) < float(W6[0, 1]) - 0.004:
-                    th_p = tp
-            if kb_p > 1.0:
-                intro_kb_frames += 1
-                if kb_p > intro_kb_max_mm:
-                    intro_kb_max_mm = kb_p
-            if th_p > 1.5:
-                intro_th_frames += 1
-                if th_p > intro_th_max_mm:
-                    intro_th_max_mm = th_p
+        composure_out = _audit_composure(
+            W6, Q, act_mask, note_cx_series, wdev_all, valid_fa_all,
+            k_first, k_last, dt, times, intro_s, side,
+            PLAY_ROLL_OUTWARD_DEG, PLAY_PITCH_FLOOR_DEG,
+        )
+        opening_out = _audit_opening(
+            W6, Q, pen_mm, hnotes, h, rig, g, a, times, dt, k_first, intro_s, bed_front_y, bed_bottom_z,
+        )
+        sideways_out = _summarize_sideways_press(
+            sw_solo_rows, sw_all_long_rows, sw_offenders, sw_all_wdev_gt15, sw_solo_d1_kink, sw_solo_d1_n,
+        )
 
         n_tot = len(hnotes)
         mean_sa = float(np.mean(str_pip_yield['strong_arched'])) if str_pip_yield['strong_arched'] else 0.0
@@ -818,36 +1127,7 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
                 rolled_notes_pct=round(100.0 * float(np.mean(np.array(staggers) > 25.0)), 1),
                 top_offenders=top_sloppy,
             ),
-            composure=dict(
-                wrist_spd_p50=round(float(np.percentile(v_xyz, 50)), 3),
-                wrist_spd_p95=round(float(np.percentile(v_xyz, 95)), 3),
-                wrist_spd_p99=round(float(np.percentile(v_xyz, 99)), 3),
-                frantic_pct=round(100.0 * float(np.mean(v_xyz > 0.85)), 2),
-                thrash_1s_windows=len(thrash_windows),
-                thrash_rate_pct=round(100.0 * len(thrash_windows) / max(1, n_win_tot), 1),
-                thrash_max_osc_mm=round(max((x[3] for x in thrash_windows), default=0.0), 0),
-                y_saw_windows=y_saw_windows,
-                z_pump_windows=z_pump_windows,
-                xz_loop_windows=xz_loop_windows,
-                xy_loop_windows=xy_loop_windows,
-                max_y_osc_mm=round(max_y_osc_mm, 0),
-                max_z_osc_mm=round(max_z_osc_mm, 0),
-                wrist_economy_ratio=round(econ_ratio, 2),
-                yaw_vel_p95=round(float(np.percentile(v_rot[:, 0], 95)), 1),
-                pitch_vel_p95=round(float(np.percentile(v_rot[:, 1], 95)), 1),
-                roll_vel_p95=round(float(np.percentile(v_rot[:, 2], 95)), 1),
-                wrist_jerk_p95=round(float(np.percentile(j_xyz, 95)), 1),
-                idle_mcp_vel_p95=round(idle_mcp_p95, 1),
-                idle_pip_vel_p95=round(idle_pip_p95, 1),
-                ulnar_dev_p95_deg=round(ulnar_dev_p95, 2),
-                ulnar_dev_max_deg=round(ulnar_dev_max, 2),
-                roll_wall_pct=round(roll_wall_pct, 2),
-                pit_floor_pct=round(pit_floor_pct, 2),
-                mcp_vel_p99=round(mcp_vel_p99, 1),
-                mcp_vel_max=round(mcp_vel_max, 1),
-                idle_mcp_over_2deg_pct=round(idle_mcp_over_2deg_pct, 2),
-                top_thrash=sorted(thrash_windows, key=lambda x: x[3], reverse=True)[:4],
-            ),
+            composure=composure_out,
             strength_curvature=dict(
                 pip_yield_strong_arched_deg=round(mean_sa, 2),
                 pip_yield_weak_arched_deg=round(mean_wa, 2),
@@ -875,16 +1155,8 @@ def audit_run(run_dir: Path, rig_cache: dict | None = None) -> dict:
                     d_pit_med_deg=round(float(np.median(slow_d_pit)), 2) if slow_d_pit else 0.0,
                 ),
             ),
-            opening=dict(
-                pure_intro_w_jerk_max=round(pure_intro_wj, 1),
-                handoff_w_jerk_max=round(handoff_wj, 1),
-                pure_intro_q_jerk_max=round(pure_intro_qj, 0),
-                intro_keybed_clip_frames=intro_kb_frames,
-                intro_keybed_clip_max_mm=round(intro_kb_max_mm, 1),
-                intro_thigh_clip_frames=intro_th_frames,
-                intro_thigh_clip_max_mm=round(intro_th_max_mm, 1),
-                intro_land_pen_max_mm=round(intro_land_pen_mm, 1),
-            ),
+            opening=opening_out,
+            sideways_press=sideways_out,
         )
 
     collisions = dict(
@@ -949,12 +1221,20 @@ def print_report(res: dict) -> None:
         print(f"    3. COMPOSURE ('从容度'): wrist_spd p50/p95/p99={cp['wrist_spd_p50']}/{cp['wrist_spd_p95']}/{cp['wrist_spd_p99']} m/s | frantic(>0.85)={cp['frantic_pct']:.2f}% | thrash_1s={cp['thrash_1s_windows']} ({cp['thrash_rate_pct']}%, max={cp['thrash_max_osc_mm']:.0f} mm) | econ_ratio={cp['wrist_economy_ratio']}")
         print(f"       loops & osc: y_saw={cp['y_saw_windows']} (max {cp['max_y_osc_mm']:.0f}mm) | z_pump={cp['z_pump_windows']} (max {cp['max_z_osc_mm']:.0f}mm) | xz_loops={cp['xz_loop_windows']} | xy_loops={cp['xy_loop_windows']}")
         print(f"       rot_vel p95 (yaw/pit/rol)={cp['yaw_vel_p95']}/{cp['pitch_vel_p95']}/{cp['roll_vel_p95']} deg/s | idle_vel p95 (mcp/pip)={cp['idle_mcp_vel_p95']}/{cp['idle_pip_vel_p95']} deg/s | w_jerk_p95={cp['wrist_jerk_p95']} m/s3")
-        print(f"       visual_realism: ulnar_dev p95/max={cp['ulnar_dev_p95_deg']:.1f}/{cp['ulnar_dev_max_deg']:.1f} deg | roll_wall={cp['roll_wall_pct']:.2f}% | pit_floor={cp['pit_floor_pct']:.2f}% | mcp_vel p99/max={cp['mcp_vel_p99']:.0f}/{cp['mcp_vel_max']:.0f} deg/s | idle_mcp>2deg={cp['idle_mcp_over_2deg_pct']:.2f}%")
+        print(f"       visual_realism: ulnar_dev p95/max={cp['ulnar_dev_p95_deg']:.1f}/{cp['ulnar_dev_max_deg']:.1f} deg | radial_dev p95/max={cp['radial_dev_p95_deg']:.1f}/{cp['radial_dev_max_deg']:.1f} deg | roll_wall={cp['roll_wall_pct']:.2f}% | pit_floor={cp['pit_floor_pct']:.2f}% | mcp_vel p99/max={cp['mcp_vel_p99']:.0f}/{cp['mcp_vel_max']:.0f} deg/s | idle_mcp>2deg={cp['idle_mcp_over_2deg_pct']:.2f}%")
         st = sc.get('slow_touch', {})
         print(f"    4. STRENGTH x CURVATURE & OPENING: pip_yield strong={sc['pip_yield_strong_arched_deg']:+.2f} | weak={sc['pip_yield_weak_arched_deg']:+.2f} | flat={sc['pip_yield_flat_extended_deg']:+.2f} deg | roll d1/d23/d45={sc['roll_posture_d1_deg']:+.2f}/{sc['roll_assist_d23_deg']:+.2f}/{sc['roll_assist_d45_deg']:+.2f} deg")
         if st.get('n_slow', 0) > 0:
             print(f"       slow_touch (IOI>=0.4s, n={st['n_slow']}): d_lift={st['d_lift_med_deg']:+.2f} deg | d_pip={st['d_pip_med_deg']:+.2f} deg | d_wz={st['d_wz_med_mm']:+.2f} mm | d_pit={st['d_pit_med_deg']:+.2f} deg")
         print(f"       opening: pure_intro w_jerk={op['pure_intro_w_jerk_max']} | handoff={op['handoff_w_jerk_max']} | thigh_clip={op['intro_thigh_clip_frames']} fr ({op['intro_thigh_clip_max_mm']}mm) | keybed_clip={op['intro_keybed_clip_frames']} fr ({op['intro_keybed_clip_max_mm']}mm) | land_pen={op['intro_land_pen_max_mm']}mm")
+        sw = hd.get('sideways_press', {})
+        if sw:
+            print(f"    5. SIDEWAYS-SKEWED PRESS ('偏手后再按键'):")
+            print(f"       SOLO (d2..5, n={sw['solo_long_count']}): skewed={sw['solo_skewed_count']} ({sw['solo_skewed_pct']:.1f}%, pre-skewed@touch={sw['solo_pre_skewed_pct']:.1f}%) | splay={sw['solo_splay_pct']:.1f}% | v_gap={sw['solo_vgap_pct']:.1f}% | roll_stab={sw['solo_roll_stab_pct']:.1f}% | wrist_kink={sw['solo_wrist_kink_pct']:.1f}% | pre_twist={sw['solo_pre_twist_pct']:.1f}%")
+            print(f"       SOLO geom: |q0| p95/max={sw['solo_q0_p95_deg']:.1f}/{sw['solo_q0_max_deg']:.1f} deg | web_lat p95/max={sw['solo_web_p95_deg']:.1f}/{sw['solo_web_max_deg']:.1f} deg | xz_poke p95={sw['solo_xz_poke_p95_deg']:.1f} deg | wrist_lag p50/p90={sw['solo_wrist_lag_p50_mm']:.1f}/{sw['solo_wrist_lag_p90_mm']:.1f} mm")
+            print(f"       ALL (incl. chords/rolled-pins, d2..5 n={sw['all_long_count']}): severe={sw['all_severe_skew_count']} ({sw['all_severe_skew_pct']:.1f}%, pre-skewed={sw['all_severe_pre_skewed_pct']:.1f}%) | |q0|>16={sw['all_q0_gt16_pct']:.1f}% | web>20={sw['all_web_gt20_pct']:.1f}% | |wdev|>15={sw['all_wrist_kink_gt15_pct']:.1f}%")
+            if sw.get('top_offenders'):
+                print(f"       top skewed (f30,t,mode,d,p,q0,web,roll,wdev,xz,lag,flags): {sw['top_offenders'][:6]}")
 
     print(f"\n  [KEY MECHANICS] down_v_bot/v_pk={km['down_bottom_v_ratio_med']:.3f} | depth p10..p90={km['down_depth_p10_mm']:.2f}..{km['down_depth_p90_mm']:.2f} mm (spread={km['down_depth_spread_mm']:.2f} mm) | loud-soft={km['loud_minus_soft_mm']:+.2f} mm | return={km['return_dur_med_ms']:.1f} ms | AV lag 80%={km['av_escapement80_lag_med_ms']:+.1f} ms")
     if vi['verdict'] == 'PASS':

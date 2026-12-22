@@ -153,15 +153,28 @@ def _build_contact_tracks(geom, cleaned, times, dt, hz, args, keys_raw, white_to
                 rel_blend[i, di] = fade
                 rel_pitches[i, di] = p
 
-    nom_span = max(0.08, float(geom.max_pair_span[0, 4]))
-    wf_lo = 0.72 * nom_span
-    wf_w = 0.36 * nom_span
+    # Rig-proportional per-pair span flatness: normalize every active digit pair (da, db) against
+    # its own anatomical span (not only d1-d5) so stretched d2-d5 5ths, d1-d4 7ths, and dense chords
+    # smoothly relax solo lateral/web/roll walls while solo single notes keep wf_t == 0.
+    mps_g = geom.max_pair_span
     w_flat_raw = np.zeros(T, dtype=np.float64)
     for i in range(T):
-        valid = act_pitches[i][act_pitches[i] >= 21]
-        if len(valid) >= 2:
-            xs = 0.5 * (keys_raw[valid - 21, 0] + keys_raw[valid - 21, 1])
-            w_flat_raw[i] = float(_smoothstep((float(xs.max() - xs.min()) - wf_lo) / wf_w))
+        act_d = [di for di in range(5) if act_pitches[i, di] >= 21]
+        if len(act_d) >= 2:
+            max_rat = 0.0
+            for ia in range(len(act_d)):
+                da = act_d[ia]
+                pa = int(act_pitches[i, da])
+                xa = 0.5 * (keys_raw[pa - 21, 0] + keys_raw[pa - 21, 1])
+                for ib in range(ia + 1, len(act_d)):
+                    db = act_d[ib]
+                    pb = int(act_pitches[i, db])
+                    xb = 0.5 * (keys_raw[pb - 21, 0] + keys_raw[pb - 21, 1])
+                    ps_ab = max(0.025, float(effective_pair_span(mps_g, da, db, pa, pb, tol=0.0)))
+                    rat = abs(xb - xa) / ps_ab
+                    if rat > max_rat:
+                        max_rat = rat
+            w_flat_raw[i] = float(_smoothstep((max_rat - 0.72) / 0.32))
     w_flat_arr = _gauss_1d(w_flat_raw, dt, 0.08)
 
     act_bin_p = (act_pitches >= 21).astype(np.float64)
@@ -225,7 +238,7 @@ def _build_contact_tracks(geom, cleaned, times, dt, hz, args, keys_raw, white_to
             _est_wrist_x(0.5 * (keys_raw[rp - 21, 0] + keys_raw[rp - 21, 1]), rf - 1)
             for rp, rf in rgk
         ]
-        # Continuous bottom-to-top wrist sweep across the sequential arpeggio roll (no static bias or sudden yank)
+        # Continuous bottom-to-top wrist sweep across the sequential arpeggio roll (no static bias or delay)
         rwx_lo = float(wxs_grp[0])
         rwx_hi = float(np.mean(wxs_grp[max(0, len(wxs_grp) - 2):]))
         di_n = n['finger'] - 1
@@ -413,13 +426,18 @@ def _plan_air_trajectories(
         sz_x = 2 * win_x + 1
         span_k = maximum_filter1d(kx_hi_fill, size=sz_x, mode='nearest') - minimum_filter1d(kx_lo_fill, size=sz_x, mode='nearest')
         w_center = 0.5 * (minimum_filter1d(wx_raw, size=sz_x, mode='nearest') + maximum_filter1d(wx_raw, size=sz_x, mode='nearest'))
-        s_leap_loc = _smoothstep((span_k - 0.125) / 0.085)
+        # Keep rapid narrow ostinatos calm around w_center, but glide the wrist behind solo peaks whenever
+        # the local span exceeds a neutral hand width or the active key departs >28 mm from the midpoint.
+        s_leap_loc = np.maximum(
+            _smoothstep((span_k - 0.095) / 0.055),
+            _smoothstep((np.abs(wx_raw - w_center) - 0.028) / 0.028),
+        )
         wx_fill = (1.0 - s_leap_loc) * w_center + s_leap_loc * wx_raw
-        # Outer-register dwell hysteresis (active spans only; overwritten cleanly on leaps below)
+        # Outer-register dwell hysteresis (compact spans only; never pulls solo outer peaks inward)
         wx_dwell = _gauss_1d(wx_raw, dt, 0.24)
         out_reg = _smoothstep((side * (wx_dwell - float(nw[0])) - 0.15) / 0.10)
-        stay_out = out_reg * (1.0 - _smoothstep((span_k - 0.135) / 0.055))
-        wx_fill = (1.0 - 0.45 * stay_out) * wx_fill + (0.45 * stay_out) * wx_dwell
+        stay_out = out_reg * (1.0 - _smoothstep((span_k - 0.095) / 0.055))
+        wx_fill = (1.0 - 0.25 * stay_out) * wx_fill + (0.25 * stay_out) * wx_dwell
         wy_fill = _gauss_1d(wy_phrase, dt, 0.26)
     else:
         wx_fill = np.full(T, float(nw[0]), dtype=np.float64)
@@ -912,8 +930,12 @@ def _plan_air_trajectories(
                 seg_phrase = _gauss_1d(seg_x, dt, 0.24)
                 seg_track = _gauss_1d(seg_x, dt, 0.032)
                 v_net = np.abs(np.gradient(_gauss_1d(seg_x, dt, 0.24), dt))
+                dev_seg = np.abs(seg_track - seg_phrase)
                 s_seg = np.maximum(
-                    _smoothstep(np.maximum((span_k[seg_i:seg_j] - 0.105) / 0.055, (v_net - 0.26) / 0.30)),
+                    _smoothstep(np.maximum(
+                        np.maximum((span_k[seg_i:seg_j] - 0.095) / 0.055, (v_net - 0.24) / 0.26),
+                        (dev_seg - 0.028) / 0.028,
+                    )),
                     roll_env_x[seg_i:seg_j],
                 )
                 wx_active_sm[seg_i:seg_j] = (1.0 - s_seg) * seg_phrase + s_seg * seg_track

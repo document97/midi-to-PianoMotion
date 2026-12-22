@@ -182,6 +182,7 @@ class WristPriors30Pack(NamedTuple):
     has_ow: bool
     w_pref_boost: np.ndarray
     act_env_w: np.ndarray
+    n_act_w: np.ndarray
 
 
 class Coupled26WindowPack(NamedTuple):

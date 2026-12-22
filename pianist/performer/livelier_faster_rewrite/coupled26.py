@@ -23,6 +23,7 @@ from ..contacts import HandCapsules
 from ..kinematics import DIGITS
 from ..nb_pool import dispatch_chunks, ensure_compiled, get_outer_pool
 from ..posture import KEY_DAMP_CAP_RADIAL, KEY_DAMP_CAP_ULNAR
+from .biomechanics import eval_elbow_reach_angle, eval_elbow_vel_guard_res
 from .config import (
     ALM_60HZ_ALPHA,
     ALM_60HZ_LAM_CAP_M,
@@ -32,6 +33,7 @@ from .config import (
     ARM_REACH_SOFT_RATIO,
     BIMANUAL_MARGIN_M,
     CAP_INTRA_MARGIN_M,
+    ELBOW_VEL_GUARD_K,
     K_BIMANUAL,
     PAD_SMOOTH_TAU,
     PLAY_ROLL_INWARD_DEG,
@@ -240,6 +242,55 @@ def compute_note_stick_anchors_60hz(W6, Q5, act_p, act_dep, geom):
 # ==============================================================================
 # Column-Contiguous Banded Cholesky Scatter & Solve (bw = 78, D1 + D2 + Min-Jerk D3)
 # ==============================================================================
+@njit(cache=True, nogil=True)
+def _add_elbow_vel_guard_banded(ab_c, g_out, X, sh_arr, r_soft_lim, dt):
+    """Add exact C2 elbow-angle-rate guard gradient & Gauss-Newton Hessian into ``ab_c, g_out``."""
+    T = X.shape[0]
+    if T < 2 or r_soft_lim <= 1e-6 or ELBOW_VEL_GUARD_K <= 0.0:
+        return
+    inv_L = ARM_REACH_SOFT_RATIO / r_soft_lim
+    inv_dt = 1.0 / dt
+    k_el = ELBOW_VEL_GUARD_K * math.sqrt(60.0 * dt)
+    J6 = np.empty(6, dtype=np.float64)
+    idx6 = np.empty(6, dtype=np.int64)
+
+    dx0 = X[0, 0] - sh_arr[0, 0]
+    dy0 = X[0, 1] - sh_arr[0, 1]
+    dz0 = X[0, 2] - sh_arr[0, 2]
+    th0, sc0 = eval_elbow_reach_angle(dx0, dy0, dz0, inv_L)
+
+    for t in range(T - 1):
+        dx1 = X[t + 1, 0] - sh_arr[t + 1, 0]
+        dy1 = X[t + 1, 1] - sh_arr[t + 1, 1]
+        dz1 = X[t + 1, 2] - sh_arr[t + 1, 2]
+        th1, sc1 = eval_elbow_reach_angle(dx1, dy1, dz1, inv_L)
+
+        res, dres_dth1 = eval_elbow_vel_guard_res(th0, th1, inv_dt, k_el)
+        if res != 0.0:
+            s0 = -dres_dth1 * sc0
+            s1 = dres_dth1 * sc1
+            J6[0] = s0 * dx0; J6[1] = s0 * dy0; J6[2] = s0 * dz0
+            J6[3] = s1 * dx1; J6[4] = s1 * dy1; J6[5] = s1 * dz1
+            c0 = t * 26
+            c1 = (t + 1) * 26
+            idx6[0] = c0; idx6[1] = c0 + 1; idx6[2] = c0 + 2
+            idx6[3] = c1; idx6[4] = c1 + 1; idx6[5] = c1 + 2
+
+            for a in range(6):
+                ja = J6[a]
+                if ja == 0.0:
+                    continue
+                ia = idx6[a]
+                g_out[ia] += ja * res
+                for b in range(a, 6):
+                    jb = J6[b]
+                    if jb != 0.0:
+                        ab_c[ia, idx6[b] - ia] += ja * jb
+
+        dx0 = dx1; dy0 = dy1; dz0 = dz1
+        th0 = th1; sc0 = sc1
+
+
 @njit(cache=True, nogil=True)
 def _scatter_coupled26_banded_c(H_all, g_all, X, act_blend, still_h, still_d, w_damp_scale, wts):
     """Scatter per-frame ``(26, 26)`` blocks into column-contiguous ``(26*T, 79)`` lower-banded layout + ``D1 + D2 + D3``."""
@@ -534,6 +585,8 @@ def _solve_coupled26_window(X_init, win, rig, wts, hg, hf, n_iters=10, n_alm_sta
             ab_c, g_vec = _scatter_coupled26_banded_c(
                 H_all, g_all, X, win_cur.act_blend, win_cur.still_h, win_cur.still_d, win_cur.w_damp_scale, wts,
             )
+            if rig.has_sh:
+                _add_elbow_vel_guard_banded(ab_c, g_vec, X, win_cur.sh_arr, rig.r_soft_lim, wts.dt)
 
             accepted = False
             converged = False
@@ -713,7 +766,7 @@ def solve_hand_coupled_26dof_60hz(
             yaw_pref_raw[play_m] = np.clip(yaw_pref_raw[play_m] + yb[play_m], -40.0, 40.0)
     if np.any(lap_m):
         yaw_pref_raw[lap_m] = sched60['lap_arc_pose'][lap_m, 3]
-    w_pref_60[:, 3] = _gauss_1d(yaw_pref_raw, dt, 0.085)
+    w_pref_60[:, 3] = _gauss_1d(yaw_pref_raw, dt, 0.045)
 
     has_other = (other_W60 is not None) and (other_joints60 is not None) and (other_rad is not None)
     has_other_el = has_other and (other_elbows_60 is not None)
@@ -872,6 +925,11 @@ def solve_hand_coupled_26dof_60hz(
             p_H, p_g, p_x, p_wp.act_blend, p_wp.still_h, p_wp.still_d, p_wp.w_damp_scale, wts_pack,
         )
         p_ab = np.zeros((p_n * 26, 79), dtype=np.float64)
+        if rig_pack.has_sh:
+            ensure_compiled(
+                _add_elbow_vel_guard_banded,
+                p_ab, np.zeros(p_n * 26, dtype=np.float64), p_x, p_wp.sh_arr, rig_pack.r_soft_lim, wts_pack.dt,
+            )
         p_ab[:, 0] = 1.0
         ensure_compiled(
             _copy_damp_and_solve_banded_c,

@@ -183,6 +183,11 @@ def _solve_digit_timeline_30(di, st, hg, hf, n_iters, gap_all):
         lam3 = st.lam_hit[t, di]
         s_no = st.s_neck_open[t]
         w_flat_t = st.w_flat[t]
+        n_act_c = 0
+        for k_c in range(5):
+            if st.act_pitches[t, k_c] >= 21:
+                n_act_c += 1
+        chord_t = 1.0 if n_act_c >= 2 else 0.0
         is_act = (p_act >= 21)
         act_u = 1.0 if is_act else 0.0
         dep_arch = dep if is_act else 0.0
@@ -232,7 +237,7 @@ def _solve_digit_timeline_30(di, st, hg, hf, n_iters, gap_all):
                 r0[3] = pen * w_pen
                 ra0, d0, ra1, d1, ra2, d2, ra3, d3, rl, drl, rm, drm, rp, drp, rd, drd = eval_digit_arch_walls(
                     di, q[0], q[1], q[2], q[3], q4_pref[0], q4_pref[1], q4_pref[2], q4_pref[3],
-                    dep_arch, act_u, w_flat_t, s_30, s_30,
+                    dep_arch, act_u, w_flat_t, s_30, s_30, chord_t,
                 )
                 rsyn, j2_syn, j3_syn = eval_pip_dip_synergy(di, q[2], q[3], act_u, s_30)
                 r0[4] = ra0; r0[5] = ra1; r0[6] = ra2; r0[7] = ra3
@@ -369,7 +374,7 @@ def _solve_digit_timeline_30(di, st, hg, hf, n_iters, gap_all):
                     ct = 0.5 * (e0 * e0 + e1 * e1 + e2 * e2 + e3 * e3)
                     ta0, _, ta1, _, ta2, _, ta3, _, tl, _, tm, _, tp, _, td, _ = eval_digit_arch_walls(
                         di, qt[0], qt[1], qt[2], qt[3], q4_pref[0], q4_pref[1], q4_pref[2], q4_pref[3],
-                        dep_arch, act_u, w_flat_t, s_30, s_30,
+                        dep_arch, act_u, w_flat_t, s_30, s_30, chord_t,
                     )
                     tsyn, _, _ = eval_pip_dip_synergy(di, qt[2], qt[3], act_u, s_30)
                     ct += 0.5 * (ta0 * ta0 + ta1 * ta1 + ta2 * ta2 + ta3 * ta3 + tl * tl + tm * tm + tp * tp + td * td + tsyn * tsyn)
@@ -522,6 +527,11 @@ def _eval_envelope_phase_b_chunk(i0, i1, st, hg, hf, g_eff, H_eff):
         palm_rot3_into(R_rp[2], st.W6[t, 3], st.W6[t, 4], st.W6[t, 5] + h_ang,
                        hg.palm_bake, hg.palm_axis, hg.palm_forward, hg.palm_scale)
 
+        n_act_w = 0
+        for k_c in range(5):
+            if st.act_pitches[t, k_c] >= 21:
+                n_act_w += 1
+        chord_w = 1.0 if n_act_w >= 2 else 0.0
         for di in range(5):
             p_act = st.act_pitches[t, di]
             if p_act < 21:
@@ -567,7 +577,7 @@ def _eval_envelope_phase_b_chunk(i0, i1, st, hg, hf, g_eff, H_eff):
             ra0, d0, ra1, d1, ra2, d2, ra3, d3, rl, drl, rm, drm, rp, drp, rd, drd = eval_digit_arch_walls(
                 di, q0, q1, q2, q3,
                 st.q_pref[t, di, 0], st.q_pref[t, di, 1], st.q_pref[t, di, 2], st.q_pref[t, di, 3],
-                dep, 1.0, st.w_flat[t], s_30, s_30,
+                dep, 1.0, st.w_flat[t], s_30, s_30, chord_w,
             )
             rsyn, j2_syn, j3_syn = eval_pip_dip_synergy(di, q2, q3, 1.0, s_30)
             r0[4] = ra0; r0[5] = ra1; r0[6] = ra2; r0[7] = ra3
@@ -788,14 +798,18 @@ def _add_wrist_window_priors_30(W_w, g_w, H_w, pr):
         act_t = pr.act_any_w[t]
         ae_t = pr.act_env_w[t]
         wf_t = pr.wflat_w[t]
+        n_act_t = pr.n_act_w[t]
+        chord_t = 1.0 if n_act_t >= 2 else 0.0
         y_floor_t, y_ceil_t, z_floor_t, z_ceil_t, p_floor_t, p_ceil_t, r_lo_t, r_hi_t = eval_wrist_playing_corridor(
             aw_t, ae_t, wf_t,
-            pr.y_lo_play, pr.z_lo_play, pr.r_lo_play, pr.r_hi_play, pr.nw_y, white_top, w_lb6, w_ub6,
+            pr.y_lo_play, pr.z_lo_play, pr.r_lo_play, pr.r_hi_play, pr.nw_y, white_top, w_lb6, w_ub6, chord_t,
         )
         ov_anc_t = pr.w_ov_anc[t]
 
         for j in range(6):
             pref_w = eval_wrist_pref_weight(j, aw_t, ae_t, pr.dist_w[t], wf_t, True) * pr.w_pref_boost[t, j]
+            if j == 3 and n_act_t >= 2:
+                pref_w *= (0.38 if n_act_t == 2 else 0.22)
             sc = pref_w / w_scales[j]
             sc2 = sc * sc
             wv = W_w[t, j]
@@ -857,7 +871,8 @@ def _add_wrist_window_priors_30(W_w, g_w, H_w, pr):
                 dfx_dwx = 1.0 - ELBOW_FOLLOW
             if fy > 0.03:
                 fyaw = math.degrees(math.atan2(fx, fy))
-                r_dev, j_dev = eval_wrist_dev_guard(W_w[t, 3], fyaw, side, 1.0 - 0.45 * wf_t)
+                dev_chord_sc = 1.0 if n_act_t <= 1 else (0.28 if n_act_t == 2 else 0.12)
+                r_dev, j_dev = eval_wrist_dev_guard(W_w[t, 3], fyaw, side, dev_chord_sc * (1.0 - 0.35 * wf_t), chord_t)
                 if r_dev != 0.0:
                     inv_r2 = (180.0 / math.pi) / (fx * fx + fy * fy)
                     j0 = j_dev * (fy * inv_r2) * dfx_dwx
@@ -1238,6 +1253,7 @@ def solve_hand_spacetime_alm(
             ow_w=ow_w if ow_w is not None else np.zeros((1, 6), dtype=np.float64), has_ow=(ow_w is not None),
             w_pref_boost=sched30['w_pref_boost'][s0:s1],
             act_env_w=sched30['act_env'][s0:s1],
+            n_act_w=np.sum(act_p_w >= 21, axis=1).astype(np.int64),
         )
 
         Q_w = qpref_w.copy()

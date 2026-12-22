@@ -20,6 +20,8 @@ from ..nb_pool import DEFAULT_WORKERS, dispatch_chunks, ensure_compiled
 from .biomechanics import (
     eval_collateral_ligament,
     eval_digit_arch_walls,
+    eval_elbow_reach_angle,
+    eval_elbow_vel_guard_res,
     eval_jt_cohesion_pair,
     eval_pip_dip_synergy,
     eval_web_fan_equalization,
@@ -37,6 +39,7 @@ from .config import (
     ARM_REACH_HARD_RATIO,
     ARM_REACH_HINGE_DELTA_M,
     ARM_REACH_SOFT_RATIO,
+    ELBOW_VEL_GUARD_K,
     PAD_SMOOTH_TAU,
     Q_IDLE_D1_MULT,
     Q_IDLE_D2_MULT,
@@ -163,6 +166,11 @@ def _eval_frame_biomech_and_priors(
     q_ub = rig.q_ub
     side = rig.side
     white_top = rig.white_top
+    n_act_t = 0
+    for di_cnt in range(5):
+        if win.act_p[t, di_cnt] >= 21:
+            n_act_t += 1
+    chord_t = 1.0 if n_act_t >= 2 else 0.0
 
     # 1. Per-digit arch springs, C2 posture walls, hard box bounds, PIP-DIP synergy & collateral ligament
     for di in range(5):
@@ -178,7 +186,7 @@ def _eval_frame_biomech_and_priors(
         ra0, d0, ra1, d1, ra2, d2, ra3, d3, rl, drl, rm, drm, rp, drp, rd, drd = eval_digit_arch_walls(
             di, q0, q1, q2, q3,
             win.q_pref[t, di, 0], win.q_pref[t, di, 1], win.q_pref[t, di, 2], win.q_pref[t, di, 3],
-            dep_arch, act_u, wf_t, 1.0, wall_scale,
+            dep_arch, act_u, wf_t, 1.0, wall_scale, chord_t,
         )
         if compute_hg:
             g_t[bq]     += d0 * ra0 + drl * rl
@@ -237,7 +245,7 @@ def _eval_frame_biomech_and_priors(
             rw, jaw, jbw, r_lim, jal, jbl = eval_web_spread_pair(
                 pa, xt[ia0], xt[ib0],
                 rig.web_rest[pa], rig.web_slope[pa], rig.web_wsign[pa], rig.web_wsign[pb],
-                wf_t, wall_scale,
+                wf_t, wall_scale, chord_t,
             )
             if compute_hg:
                 g_t[ia0] += jaw * rw; g_t[ib0] += jbw * rw
@@ -312,18 +320,14 @@ def _eval_frame_biomech_and_priors(
 
     # 3. Wrist ergonomic preferences + rig-calibrated smooth playing-envelope C2 barriers
     ae_t = win.act_env[t]
-    n_act_t = 0
-    for di_cnt in range(5):
-        if win.act_p[t, di_cnt] >= 21:
-            n_act_t += 1
     y_floor_t, y_ceil_t, z_floor_t, z_ceil_t, p_floor_t, p_ceil_t, r_lo_t, r_hi_t = eval_wrist_playing_corridor(
         aw_t, ae_t, wf_t,
-        rig.y_lo_play, rig.z_lo_play, rig.r_lo_play, rig.r_hi_play, rig.nw_y, white_top, w_lb6, w_ub6,
+        rig.y_lo_play, rig.z_lo_play, rig.r_lo_play, rig.r_hi_play, rig.nw_y, white_top, w_lb6, w_ub6, chord_t,
     )
     for j in range(6):
         pref_w = eval_wrist_pref_weight(j, aw_t, ae_t, win.dist_act[t], wf_t, False) * win.w_pref_boost[t, j]
         if j == 3 and n_act_t >= 2:
-            pref_w *= (0.50 if n_act_t == 2 else 0.30)
+            pref_w *= (0.38 if n_act_t == 2 else 0.22)
         sc = pref_w / w_scales[j]
         if compute_hg:
             g_t[j] += (sc * sc) * (xt[j] - win.w_pref[t, j])
@@ -397,8 +401,8 @@ def _eval_frame_biomech_and_priors(
             fyaw = math.degrees(math.atan2(fx, fy))
             # Keep full anti-flare alignment in air & single-note play; yield cleanly on 2+/3+/4+ chords
             # so wrist-yaw guards never pull cross-center chord thumbs/pinkies off their keys.
-            dev_chord_sc = 1.0 if n_act_t <= 1 else (0.30 if n_act_t == 2 else 0.14)
-            r_dev, j_dev = eval_wrist_dev_guard(xt[3], fyaw, side, dev_chord_sc * (1.0 - 0.35 * wf_t))
+            dev_chord_sc = 1.0 if n_act_t <= 1 else (0.28 if n_act_t == 2 else 0.12)
+            r_dev, j_dev = eval_wrist_dev_guard(xt[3], fyaw, side, dev_chord_sc * (1.0 - 0.35 * wf_t), chord_t)
             if r_dev != 0.0:
                 if compute_hg:
                     inv_r2 = (180.0 / math.pi) / (fx * fx + fy * fy)
@@ -1208,6 +1212,31 @@ def _eval_coupled26_temporal_cost(X, act_blend, still_h, still_d, w_damp_scale, 
     return total
 
 
+@njit(cache=True, nogil=True)
+def _eval_elbow_vel_guard_cost(X, sh_arr, r_soft_lim, dt):
+    """Exact C2 elbow-angle-rate guard cost matching ``_add_elbow_vel_guard_banded`` 1-to-1."""
+    T = X.shape[0]
+    if T < 2 or r_soft_lim <= 1e-6 or ELBOW_VEL_GUARD_K <= 0.0:
+        return 0.0
+    inv_L = ARM_REACH_SOFT_RATIO / r_soft_lim
+    inv_dt = 1.0 / dt
+    k_el = ELBOW_VEL_GUARD_K * math.sqrt(60.0 * dt)
+    total = 0.0
+
+    th0, _ = eval_elbow_reach_angle(
+        X[0, 0] - sh_arr[0, 0], X[0, 1] - sh_arr[0, 1], X[0, 2] - sh_arr[0, 2], inv_L,
+    )
+    for t in range(T - 1):
+        th1, _ = eval_elbow_reach_angle(
+            X[t + 1, 0] - sh_arr[t + 1, 0], X[t + 1, 1] - sh_arr[t + 1, 1], X[t + 1, 2] - sh_arr[t + 1, 2], inv_L,
+        )
+        res, _ = eval_elbow_vel_guard_res(th0, th1, inv_dt, k_el)
+        if res != 0.0:
+            total += 0.5 * res * res
+        th0 = th1
+    return total
+
+
 def prewarm_coupled26_eval(X_probe, win, rig, wts, hg, hf):
     """Thread-safely compile coupled26 assembly/cost kernels once before parallel window fan-out."""
     T = X_probe.shape[0]
@@ -1220,6 +1249,8 @@ def prewarm_coupled26_eval(X_probe, win, rig, wts, hg, hf):
     ensure_compiled(_assemble_coupled26_chunk, 0, 0, X_probe, win, rig, wts, hg, hf, H_p, g_p, ce_p)
     ensure_compiled(_eval_coupled26_frame_cost_chunk, 0, 0, X_probe, win, rig, wts, hg, hf, c_p, ce_p, gaps_p, pen_p)
     ensure_compiled(_eval_coupled26_temporal_cost, X_probe[:4], win.act_blend[:4], win.still_h[:4], win.still_d[:4], win.w_damp_scale[:4], wts)
+    if rig.has_sh:
+        ensure_compiled(_eval_elbow_vel_guard_cost, X_probe[:4], win.sh_arr[:4], rig.r_soft_lim, wts.dt)
 
 
 def assemble_coupled26_frames(X, win, rig, wts, hg, hf, single_thread=False):
@@ -1255,6 +1286,8 @@ def eval_coupled26_cost(X, win, rig, wts, hg, hf, return_gaps=False, single_thre
     total = float(np.sum(cost_f)) + float(
         _eval_coupled26_temporal_cost(X, win.act_blend, win.still_h, win.still_d, win.w_damp_scale, wts)
     )
+    if rig.has_sh:
+        total += float(_eval_elbow_vel_guard_cost(X, win.sh_arr, rig.r_soft_lim, wts.dt))
     if return_gaps:
         return total, ce_all, gaps_all, pen_all
     return total, ce_all

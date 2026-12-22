@@ -161,10 +161,12 @@ def clean_hand_notes(notes_hand, keys_raw, hand, max_pair_span=None):
                     if da == db:
                         return False
                     is_outer = (da == 0 and db == 4) or (da == 4 and db == 0)
+                    is_long = (da > 0 and db > 0)
+                    non_outer_tol = min(0.0065, 0.14 * float(mps[da, db])) if is_long else 0.012
                     if sz == 2:
-                        tol = ROLL_PAIR_EDGE_TOL_M if is_outer else 0.014
+                        tol = ROLL_PAIR_EDGE_TOL_M if is_outer else non_outer_tol
                     elif sz == 3:
-                        tol = (ROLL_TRIPLE_FAST_EDGE_TOL_M if fast_triple else ROLL_TRIPLE_EDGE_TOL_M) if is_outer else 0.014
+                        tol = (ROLL_TRIPLE_FAST_EDGE_TOL_M if fast_triple else ROLL_TRIPLE_EDGE_TOL_M) if is_outer else non_outer_tol
                     else:
                         tol = ROLL_CHORD_EDGE_TOL_M
                     pa = cluster[ia]['pitch']
@@ -196,7 +198,8 @@ def clean_hand_notes(notes_hand, keys_raw, hand, max_pair_span=None):
                         grp_keys = tuple((int(r['pitch']), int(r['finger'])) for r in cluster)
                         t_base_touch = float(min(r['touch'] for r in cluster))
                         if G == 2:
-                            roll_dt = min(0.062, max(0.036, avail * 0.52))
+                            base_has_thumb = any(cluster[idx_n]['finger'] == 1 for idx_n in groups[0])
+                            roll_dt = min(0.062, max(0.042 if (base_has_thumb and avail >= 0.085) else 0.036, avail * 0.52))
                         else:
                             roll_dt = min(ROLL_STEP_S, max(ROLL_MIN_STEP_S, avail / float(max(G - 1, 1))))
                         t_roll_last_start = t_base + (G - 1) * roll_dt
@@ -221,13 +224,35 @@ def clean_hand_notes(notes_hand, keys_raw, hand, max_pair_span=None):
                         for gi in range(G - 1):
                             for ia in groups[gi]:
                                 na = cluster[ia]
+                                da_n = na['finger'] - 1
                                 for gj in range(gi + 1, G):
                                     for ib in groups[gj]:
-                                        if not _pair_ok(ia, ib):
-                                            nb = cluster[ib]
-                                            # Guarantee bass note lifts cleanly with ~18-24 ms pivot window before top note touches
-                                            avail_hold = nb['touch'] - na['start'] - (0.016 if G == 2 else 0.006)
-                                            min_r_hold = min(0.018 if G == 2 else 0.030, max(0.010, avail_hold))
+                                        nb = cluster[ib]
+                                        db_n = nb['finger'] - 1
+                                        dt_roll_ab = nb['start'] - na['start']
+                                        is_long_pair = (da_n > 0 and db_n > 0 and da_n != db_n and dt_roll_ab >= 0.018)
+                                        comf_roll_span = (
+                                            (0.86 if dt_roll_ab >= 0.045 else 0.90)
+                                            * effective_pair_span(mps, da_n, db_n, na['pitch'], nb['pitch'], tol=0.0)
+                                            if is_long_pair else 1e9
+                                        )
+                                        pair_infeas = not _pair_ok(ia, ib)
+                                        if pair_infeas or (abs(c_xs[ia] - c_xs[ib]) > comf_roll_span):
+                                            # Hard over-span releases before top note touches; soft long-finger
+                                            # comfort release releases staggered long-finger pairs cleanly before touch.
+                                            if pair_infeas:
+                                                # Thumb CMC saddle joint stays grounded smoothly as wrist glides past;
+                                                # long-finger bases (e.g. d5) release earlier to avoid pinning the wrist.
+                                                if G == 2 and da_n == 0:
+                                                    avail_hold = nb['touch'] - na['start'] - 0.010
+                                                    min_r_hold = min(0.026, max(0.016, avail_hold))
+                                                else:
+                                                    avail_hold = nb['touch'] - na['start'] - (0.016 if G == 2 else 0.006)
+                                                    min_r_hold = min(0.018 if G == 2 else 0.030, max(0.010, avail_hold))
+                                            elif dt_roll_ab < 0.045:
+                                                min_r_hold = min(0.036, max(0.026, nb['touch'] - na['start'] - 0.006))
+                                            else:
+                                                min_r_hold = 0.060
                                             na['release'] = min(
                                                 na['release'],
                                                 max(na['start'] + min_r_hold, nb['touch'] - glide_gap),
@@ -304,16 +329,26 @@ def clean_hand_notes(notes_hand, keys_raw, hand, max_pair_span=None):
             dmin, dmax = min(di, dj), max(di, dj)
             if max_pair_span is not None and dmin != dmax:
                 is_outer_p = (dmin == 1 and dmax == 5)
-                tol_p = ROLL_PAIR_EDGE_TOL_M if is_outer_p else 0.014
+                if is_outer_p:
+                    tol_p = ROLL_PAIR_EDGE_TOL_M
+                elif dmin > 1:
+                    tol_p = min(0.0065, 0.14 * float(max_pair_span[di - 1, dj - 1]))
+                else:
+                    tol_p = 0.012
                 max_span = effective_pair_span(max_pair_span, di - 1, dj - 1, pi, pj, tol=tol_p)
+                comf_span = 0.80 * effective_pair_span(max_pair_span, di - 1, dj - 1, pi, pj, tol=0.0)
             elif dmin == 1 and dmax == 5:
                 max_span = 0.135
+                comf_span = 0.108
             elif dmin == 1 and dmax == 4:
                 max_span = 0.102
+                comf_span = 0.082
             elif dmin == 1:
                 max_span = 0.082
+                comf_span = 0.066
             else:
                 max_span = 0.026 * (dmax - dmin) + 0.022
+                comf_span = 0.80 * max_span
             dx_ij = abs(xj - xi)
             c_leap = abs(cluster_cx[j] - cx_i)
             ioi = nj['start'] - si
@@ -339,11 +374,21 @@ def clean_hand_notes(notes_hand, keys_raw, hand, max_pair_span=None):
                     else:
                         phys_gap = max(phys_gap, min(0.15, 0.042 + 0.42 * max(c_leap, dx_ij)))
 
+            soft_comf = False
             if dx_ij > max_span:
                 if ped_free:
                     phys_gap = max(phys_gap, min(0.24, 0.060 + 0.58 * max(c_leap, dx_ij - max_span)))
                 else:
                     phys_gap = max(phys_gap, min(0.15, 0.040 + 0.42 * max(c_leap, dx_ij - max_span)))
+            elif dmin != dmax and ioi >= 0.085 and ped_free and (ni['ped_rel'] > ni['phys_rel'] + 0.025 or ioi >= 0.115) and dx_ij > comf_span:
+                # Under genuine sustain pedal (or slow sequential release), release earlier sequential note
+                # cleanly whenever holding both would exceed comfortable non-splay reach and pin the wrist.
+                phys_gap = max(phys_gap, min(0.10, 0.034 + 0.40 * (dx_ij - comf_span)))
+                soft_comf = True
+            elif dmin > 1 and dmin != dmax and ioi >= 0.050 and dx_ij > 1.12 * comf_span:
+                # Sequential wide long-finger transitions (d2..d5 without thumb): crisp legato hand-over
+                phys_gap = max(phys_gap, 0.024)
+                soft_comf = True
 
             if phys_gap > 0.0:
                 # Cap flight share proportionally on beats >= 0.16 s so holds stay grounded (>= 60 ms)
@@ -351,13 +396,18 @@ def clean_hand_notes(notes_hand, keys_raw, hand, max_pair_span=None):
                     max_air_phys = min(0.28, 0.62 * ioi)
                     phys_gap = min(phys_gap, max_air_phys)
                     min_hold_p = min(0.085, max(0.055, 0.30 * ioi))
+                elif (not soft_comf) and dmin > 1 and 0.018 <= ioi < 0.085 and dx_ij > max_span:
+                    min_hold_p = min(0.032, max(0.026, nj['touch'] - si - 0.006))
+                elif soft_comf and ioi < 0.100:
+                    min_hold_p = min(0.055, max(0.026, nj['touch'] - si - 0.010))
                 else:
-                    min_hold_p = 0.032 if (phys_gap >= 0.055 and ioi >= 0.11) else 0.025
+                    min_hold_p = 0.055 if soft_comf else (0.032 if (phys_gap >= 0.055 and ioi >= 0.11) else 0.025)
                 target_rel = max(si + min_hold_p, nj['touch'] - phys_gap)
                 # Trim just-in-time before the incoming conflicting note (never collapse pedalled holds
                 # all the way back to 30 ms phys_rel, which would create artificial air gaps & z_pump).
-                if nj['touch'] > si + 0.020:
-                    target_rel = min(target_rel, max(si + 0.020, nj['touch'] - 0.010))
+                if (not soft_comf) and nj['touch'] > si + 0.020:
+                    min_floor_p = 0.026 if (dmin > 1 and 0.018 <= ioi < 0.085 and dx_ij > max_span) else 0.020
+                    target_rel = min(target_rel, max(si + min_floor_p, nj['touch'] - (0.006 if min_floor_p > 0.020 else 0.010)))
                 ni['release'] = min(ni['release'], target_rel)
 
             # B. Musical pedal-sustain air-time (proportional duty cycle: grounded holds + generous big-leap flight)
