@@ -1036,10 +1036,10 @@ def _build(data, paths, grid, cache=None, prev=None, dirty=None, flick_arcs=None
                 if arms is not None and tr_h is not None and 'S' in tr_h and 'W' in tr_h and len(tr_h['S']) == n:
                     arm_h = arms[h]
                     tgt = _cartesian_smooth_target(
-                        tr_h['S'], tr_h['W'], tgt, arm_h.l1, arm_h.l2, arm_h.side, CURVE_STEP, 0.14,
+                        tr_h['S'], tr_h['W'], tgt, arm_h.l1, arm_h.l2, arm_h.side, CURVE_STEP, 0.22,
                     )
                 else:
-                    tgt = _smooth_finite_1d(tgt, CURVE_STEP, 0.14)
+                    tgt = _smooth_finite_1d(tgt, CURVE_STEP, 0.22)
                 # 2. Detect stationary-wrist holds/rests (eroded 0.15 s at edges so transitions stay fluid)
                 raw_still = (speed < 0.018).astype(float)
                 still_el = _ease(minimum_filter1d(raw_still, size=7, mode='nearest'), CURVE_STEP, 0.10)

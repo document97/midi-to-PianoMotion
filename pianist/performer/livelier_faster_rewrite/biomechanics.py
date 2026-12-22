@@ -10,6 +10,8 @@ Editing a hand-shape curve, posture wall, flexor tendon synergy, collateral-liga
 inter-finger web spread limit, or Juncturae Tendinum rule here automatically keeps analytical
 gradients, scalar line-search costs, and 30/60 Hz solvers 1-to-1 consistent.
 """
+import math
+
 from numba import njit
 
 from .config import (
@@ -23,6 +25,8 @@ from .config import (
     DIGIT_KEYBED_COMPLIANCE_DEG,
     DIGIT_PRESS_STRENGTH,
     DIP_WALL_K,
+    ELBOW_VEL_GUARD_DEG_S,
+    ELBOW_VEL_HINGE_DELTA_DEG_S,
     JT_MCP_ACT_HEADROOM_DEG,
     JT_MCP_ACT_SCALE,
     JT_MCP_CASCADE_DEG,
@@ -33,9 +37,11 @@ from .config import (
     JT_PIP_WEIGHT,
     KEY_TRAVEL,
     LAT_SOFT_WALL_K,
+    LAT_SOFT_WALL_K_CHORD,
     LONG_DIP_BOUNDS,
     LONG_PIP_BOUNDS,
     LONG_STIFF_ACT,
+    LONG_STIFF_ACT_LAT_CHORD,
     LONG_STIFF_IDL,
     LONG_STIFF_IDL_INTERIOR_LAT,
     MCP_LIFT_WALL_K,
@@ -54,27 +60,38 @@ from .config import (
     POSTURE_DIP_HI,
     POSTURE_DIP_LO,
     POSTURE_LAT_FREE,
+    POSTURE_LAT_FREE_CHORD,
     POSTURE_MCP_LIFT_GUARD,
     POSTURE_PIP_HI,
     POSTURE_PIP_LO,
+    THUMB_LAT_SOFT_WALL_K,
     THUMB_STIFF,
     WEB_FAN_EQ_W,
     WEB_FAN_EQ_WIDE_W,
     WEB_LIMIT_K,
+    WEB_LIMIT_K_CHORD,
+    WEB_MAX_SPREAD_CHORD_DEG,
     WEB_MAX_SPREAD_DEG,
     WEB_MIN_SPREAD_DEG,
     WEB_PINCH_K,
     WEB_PREF_SPREAD_DEG,
     WEB_SPRING_WEIGHT,
+    WEB_SPRING_WEIGHT_CHORD,
+    WRIST_DEV_GUARD_CHORD_K,
     WRIST_DEV_GUARD_K,
+    WRIST_DEV_HARD_CHORD_K,
     WRIST_DEV_HARD_K,
     WRIST_PREF_IDLE_X,
     WRIST_PREF_IDLE_Z,
     WRIST_PREF_W,
     WRIST_PREF_WIDE_REL,
+    WRIST_RADIAL_GUARD_CHORD_DEG,
     WRIST_RADIAL_GUARD_DEG,
+    WRIST_RADIAL_HARD_CHORD_DEG,
     WRIST_RADIAL_HARD_DEG,
+    WRIST_ULNAR_GUARD_CHORD_DEG,
     WRIST_ULNAR_GUARD_DEG,
+    WRIST_ULNAR_HARD_CHORD_DEG,
     WRIST_ULNAR_HARD_DEG,
 )
 
@@ -96,7 +113,7 @@ def smooth_hinge(x, delta):
 @njit(cache=True, nogil=True)
 def eval_digit_arch_walls(
     di, q0, q1, q2, q3, qp0, qp1, qp2, qp3,
-    dep, act_u, wf_t, arch_scale, wall_scale,
+    dep, act_u, wf_t, arch_scale, wall_scale, chord_t=0.0,
 ):
     """Unified structural finger arch springs + C2 smooth anti-fold / anti-collapse / anti-lift walls.
 
@@ -127,9 +144,15 @@ def eval_digit_arch_walls(
     else:
         fa = (1.0 - 0.50 * wf_t) * arch_scale
         lat_idl = LONG_STIFF_IDL_INTERIOR_LAT if (di == 1 or di == 2 or di == 3) else LONG_STIFF_IDL[0]
-        w0 = (LONG_STIFF_ACT[0] * act_u + lat_idl * (1.0 - act_u)) * arch_scale
+        lat_act_w = LONG_STIFF_ACT[0] * (1.0 - chord_t) + LONG_STIFF_ACT_LAT_CHORD * chord_t
+        w0 = (lat_act_w * act_u + lat_idl * (1.0 - act_u)) * arch_scale
+        wf_lat = wf_t * chord_t
+        if wf_lat > 0.0:
+            # Wide simultaneous chords/octaves naturally abduct outer digits across the span;
+            # gate lateral relaxation by chord_t so Gaussian wf_t bleed never weakens SOLO notes.
+            w0 = w0 * (1.0 - 0.70 * wf_lat * act_u)
         if di == 1 or di == 2 or di == 3:
-            w0 = w0 * (1.0 - 0.65 * wf_t * (1.0 - act_u))
+            w0 = w0 * (1.0 - 0.65 * wf_lat * (1.0 - act_u))
         w1 = (LONG_STIFF_ACT[1] * act_u + LONG_STIFF_IDL[1] * (1.0 - act_u)) * arch_scale
         w2 = (LONG_STIFF_ACT[2] * act_u + LONG_STIFF_IDL[2] * (1.0 - act_u)) * fa
         w3 = (LONG_STIFF_ACT[3] * act_u + LONG_STIFF_IDL[3] * (1.0 - act_u)) * fa
@@ -150,15 +173,18 @@ def eval_digit_arch_walls(
         flat_eff = wf_t if wf_t > flat_c else flat_c
         comp_pip = DIGIT_KEYBED_COMPLIANCE_DEG[di] * (1.0 + CURVATURE_COMPLIANCE_GAIN * flat_eff)
         comp_dip = comp_pip * DIGIT_DIP_COMPLIANCE_RATIO
-        t2 = qp2 - comp_pip * dep_n
-        pip_flr = POSTURE_PIP_LO[di - 1] - 1.5 * wf_t
+        # Quadratic attenuation on light/slow partial downstrokes avoids reverse-straightening PIP
+        # while preserving exact full-depth keybed compliance (dep_n == 1.0 -> dep_eff == 1.0).
+        dep_eff = dep_n * (0.5 + 0.5 * dep_n)
+        t2 = qp2 - comp_pip * dep_eff
+        pip_flr = POSTURE_PIP_LO[di - 1] - 14.5 * wf_t
         pip_min = LONG_PIP_BOUNDS[0] + 0.5
         if pip_flr < pip_min:
             pip_flr = pip_min
         if t2 < pip_flr and qp2 >= pip_flr:
             t2 = pip_flr
-        t3 = qp3 - comp_dip * dep_n
-        dip_flr = POSTURE_DIP_LO[di - 1] - 1.0 * wf_t
+        t3 = qp3 - comp_dip * dep_eff
+        dip_flr = POSTURE_DIP_LO[di - 1] - 9.8 * wf_t
         dip_min = LONG_DIP_BOUNDS[0] + 0.5
         if dip_flr < dip_min:
             dip_flr = dip_min
@@ -183,11 +209,13 @@ def eval_digit_arch_walls(
     rp = 0.0; drp = 0.0
     rd = 0.0; drd = 0.0
     if wall_scale > 0.0:
-        sf = POSTURE_LAT_FREE[di]
-        lat_rel = 1.0 - (0.90 if (di == 1 or di == 2 or di == 3) else 0.90) * wf_t
+        sf = POSTURE_LAT_FREE[di] * (1.0 - chord_t) + POSTURE_LAT_FREE_CHORD[di] * chord_t
+        lat_rel = 1.0 - 0.90 * (wf_t * chord_t)
         if di == 1 or di == 2 or di == 3:
             lat_rel = lat_rel * (0.35 + 0.65 * act_u)
-        kl = LAT_SOFT_WALL_K * wall_scale * lat_rel
+        kl_long = LAT_SOFT_WALL_K * (1.0 - chord_t) + LAT_SOFT_WALL_K_CHORD * chord_t
+        kl_base = THUMB_LAT_SOFT_WALL_K if di == 0 else kl_long
+        kl = kl_base * wall_scale * lat_rel
         if q0 > sf:
             h, dh = smooth_hinge(q0 - sf, C2_HINGE_DELTA_DEG)
             rl = kl * h; drl = kl * dh
@@ -196,15 +224,16 @@ def eval_digit_arch_walls(
             rl = -kl * h; drl = kl * dh
 
         if di > 0:
-            km = MCP_LIFT_WALL_K * wall_scale * (1.0 - 0.15 * wf_t)
-            # Idle long fingers get +5.5 deg smooth dorsal MCP lift headroom (+1.5 active -> +7.0 idle)
-            # so poised non-playing digits clear raised black keys cleanly without fighting W_PEN_IDL.
-            mcp_guard = POSTURE_MCP_LIFT_GUARD + 5.5 * (1.0 - act_u)
+            km = MCP_LIFT_WALL_K * wall_scale * (1.0 - 0.55 * wf_t)
+            # Tight dorsal MCP guard (-4.0 deg active -> -3.0 deg idle) eliminates cocked d4/d5
+            # knuckles in normal/medium play while letting active fingers flatten across genuine wide octaves (wf_t > 0.55).
+            wf_oct = (wf_t - 0.55) / 0.45 if wf_t > 0.55 else 0.0
+            mcp_guard = POSTURE_MCP_LIFT_GUARD + 1.0 * (1.0 - act_u) + 5.5 * wf_oct * act_u
             if q1 > mcp_guard:
-                h, dh = smooth_hinge(q1 - mcp_guard, C2_HINGE_DELTA_DEG)
+                h, dh = smooth_hinge(q1 - mcp_guard, 1.5)
                 rm = km * h; drm = km * dh
 
-            pip_lo = POSTURE_PIP_LO[di - 1] - 1.5 * wf_t
+            pip_lo = POSTURE_PIP_LO[di - 1] - 14.5 * wf_t
             pip_min = LONG_PIP_BOUNDS[0] + 0.5
             if pip_lo < pip_min:
                 pip_lo = pip_min
@@ -218,7 +247,7 @@ def eval_digit_arch_walls(
                 h, dh = smooth_hinge(pip_lo - q2, 2.5)
                 rp = -kp * h; drp = kp * dh
 
-            dip_lo = POSTURE_DIP_LO[di - 1] - 1.0 * wf_t
+            dip_lo = POSTURE_DIP_LO[di - 1] - 9.8 * wf_t
             dip_min = LONG_DIP_BOUNDS[0] + 0.5
             if dip_lo < dip_min:
                 dip_lo = dip_min
@@ -281,7 +310,7 @@ def eval_collateral_ligament(di, q0, q1, q_lb0, q_ub0, wf_t, s_anat):
 
 
 @njit(cache=True, nogil=True)
-def eval_web_spread_pair(pa, qa0, qb0, web_rest_p, web_slope_p, wsign_a, wsign_b, wf_t, s_anat):
+def eval_web_spread_pair(pa, qa0, qb0, web_rest_p, web_slope_p, wsign_a, wsign_b, wf_t, s_anat, chord_t=0.0):
     """Sympathetic inter-finger web-fanning spring + C2 spread limit & rest-calibrated pinch barriers.
 
     Returns ``(rw, jaw, jbw, r_lim, jal, jbl)`` with exact derivatives wrt ``(qa0, qb0)``.
@@ -290,17 +319,21 @@ def eval_web_spread_pair(pa, qa0, qb0, web_rest_p, web_slope_p, wsign_a, wsign_b
     dsp_a = -web_slope_p * wsign_a
     dsp_b = web_slope_p * wsign_b
 
-    wf_rel = (1.0 - 0.20 * wf_t) if pa == 0 else (1.0 - 0.72 * wf_t)
-    ww = WEB_SPRING_WEIGHT[pa] * s_anat * wf_rel
+    wf_lat = wf_t * chord_t
+    wf_rel = (1.0 - 0.20 * wf_t) if pa == 0 else (1.0 - 0.72 * wf_lat)
+    ws_base = WEB_SPRING_WEIGHT[pa] * (1.0 - chord_t) + WEB_SPRING_WEIGHT_CHORD[pa] * chord_t
+    ww = ws_base * s_anat * wf_rel
     rw = ww * (sp - WEB_PREF_SPREAD_DEG[pa])
     jaw = ww * dsp_a
     jbw = ww * dsp_b
 
     r_lim = 0.0; jal = 0.0; jbl = 0.0
     wmin_eff = WEB_MIN_SPREAD_DEG[pa] if WEB_MIN_SPREAD_DEG[pa] < web_rest_p - 0.5 else (web_rest_p - 0.5)
-    if sp > WEB_MAX_SPREAD_DEG[pa]:
-        hw_s, dhw_s = smooth_hinge(sp - WEB_MAX_SPREAD_DEG[pa], C2_HINGE_DELTA_DEG)
-        kw = WEB_LIMIT_K[pa] * s_anat
+    wmax_eff = WEB_MAX_SPREAD_DEG[pa] * (1.0 - chord_t) + WEB_MAX_SPREAD_CHORD_DEG[pa] * chord_t
+    if sp > wmax_eff:
+        hw_s, dhw_s = smooth_hinge(sp - wmax_eff, C2_HINGE_DELTA_DEG)
+        wk_base = WEB_LIMIT_K[pa] * (1.0 - chord_t) + WEB_LIMIT_K_CHORD[pa] * chord_t
+        kw = wk_base * s_anat
         r_lim = kw * hw_s
         jal = kw * dhw_s * dsp_a
         jbl = kw * dhw_s * dsp_b
@@ -362,35 +395,40 @@ def eval_web_fan_equalization(
 
 
 @njit(cache=True, nogil=True)
-def eval_wrist_dev_guard(yaw_deg, fyaw_deg, side, scale):
+def eval_wrist_dev_guard(yaw_deg, fyaw_deg, side, scale, chord_t=0.0):
     """Two-stage C2 smooth asymmetric wrist radial/ulnar deviation guard wrt palm yaw ``yaw_deg``.
 
     ``ulnar_dev = side * ((-yaw_deg) - fyaw_deg)`` so ``d(ulnar_dev)/d(yaw_deg) = -side``.
     Combines a soft ergonomic comfort wall (``WRIST_DEV_GUARD_K``, yields cleanly to chord contacts)
-    with a steep emergency anatomical break barrier (``WRIST_DEV_HARD_K``).
+    with a steep emergency anatomical break barrier (``WRIST_DEV_HARD_K``), smoothly widening via
+    ``chord_t`` on simultaneous chords.
     Returns non-negative ``(r_dev, j_yaw)`` with exact derivative wrt ``yaw_deg``.
     """
     if scale <= 0.0:
         return 0.0, 0.0
     ulnar_dev = side * ((-yaw_deg) - fyaw_deg)
-    k_soft = WRIST_DEV_GUARD_K * scale
-    k_hard = WRIST_DEV_HARD_K * scale
+    rad_g = WRIST_RADIAL_GUARD_DEG * (1.0 - chord_t) + WRIST_RADIAL_GUARD_CHORD_DEG * chord_t
+    uln_g = WRIST_ULNAR_GUARD_DEG * (1.0 - chord_t) + WRIST_ULNAR_GUARD_CHORD_DEG * chord_t
+    rad_h = WRIST_RADIAL_HARD_DEG * (1.0 - chord_t) + WRIST_RADIAL_HARD_CHORD_DEG * chord_t
+    uln_h = WRIST_ULNAR_HARD_DEG * (1.0 - chord_t) + WRIST_ULNAR_HARD_CHORD_DEG * chord_t
+    k_soft = (WRIST_DEV_GUARD_K * (1.0 - chord_t) + WRIST_DEV_GUARD_CHORD_K * chord_t) * scale
+    k_hard = (WRIST_DEV_HARD_K * (1.0 - chord_t) + WRIST_DEV_HARD_CHORD_K * chord_t) * scale
     r = 0.0
     j = 0.0
-    if ulnar_dev < WRIST_RADIAL_GUARD_DEG:
-        h, dh = smooth_hinge(WRIST_RADIAL_GUARD_DEG - ulnar_dev, C2_HINGE_DELTA_DEG)
+    if ulnar_dev < rad_g:
+        h, dh = smooth_hinge(rad_g - ulnar_dev, C2_HINGE_DELTA_DEG)
         r += k_soft * h
         j += k_soft * dh * side
-        if ulnar_dev < WRIST_RADIAL_HARD_DEG:
-            hh, dhh = smooth_hinge(WRIST_RADIAL_HARD_DEG - ulnar_dev, C2_HINGE_DELTA_DEG)
+        if ulnar_dev < rad_h:
+            hh, dhh = smooth_hinge(rad_h - ulnar_dev, C2_HINGE_DELTA_DEG)
             r += k_hard * hh
             j += k_hard * dhh * side
-    elif ulnar_dev > WRIST_ULNAR_GUARD_DEG:
-        h, dh = smooth_hinge(ulnar_dev - WRIST_ULNAR_GUARD_DEG, C2_HINGE_DELTA_DEG)
+    elif ulnar_dev > uln_g:
+        h, dh = smooth_hinge(ulnar_dev - uln_g, C2_HINGE_DELTA_DEG)
         r += k_soft * h
         j -= k_soft * dh * side
-        if ulnar_dev > WRIST_ULNAR_HARD_DEG:
-            hh, dhh = smooth_hinge(ulnar_dev - WRIST_ULNAR_HARD_DEG, C2_HINGE_DELTA_DEG)
+        if ulnar_dev > uln_h:
+            hh, dhh = smooth_hinge(ulnar_dev - uln_h, C2_HINGE_DELTA_DEG)
             r += k_hard * hh
             j -= k_hard * dhh * side
     return r, j
@@ -436,7 +474,7 @@ def eval_jt_cohesion_pair(pa, qa1, qb1, qa2, qb2, act_a, act_b, wf_t, s_anat):
 @njit(cache=True, nogil=True)
 def eval_wrist_playing_corridor(
     aw_t, act_env, wf_t,
-    y_lo_play, z_lo_play, r_lo_play, r_hi_play, nw_y, white_top, w_lb6, w_ub6,
+    y_lo_play, z_lo_play, r_lo_play, r_hi_play, nw_y, white_top, w_lb6, w_ub6, chord_t=0.0,
 ):
     """Smooth continuous playing-envelope wrist bounds ``(y_lo, y_hi, z_lo, z_hi, p_lo, p_hi, r_lo, r_hi)``.
 
@@ -473,8 +511,11 @@ def eval_wrist_playing_corridor(
     p_ceil_kb = p_ceil_play * ae + p_ceil_air * (1.0 - ae)
     p_ceil_t = p_ceil_kb * (1.0 - aw_t) + w_ub6[4] * aw_t
 
-    r_lo_t = r_lo_play * (1.0 - aw_t) + w_lb6[5] * aw_t
-    r_hi_t = r_hi_play * (1.0 - aw_t) + w_ub6[5] * aw_t
+    wf_roll = wf_t if wf_t > chord_t else chord_t
+    r_lo_cur = r_lo_play - (4.7 * wf_roll if r_lo_play < -10.0 else 0.0)
+    r_hi_cur = r_hi_play + (4.7 * wf_roll if r_hi_play > 10.0 else 0.0)
+    r_lo_t = r_lo_cur * (1.0 - aw_t) + w_lb6[5] * aw_t
+    r_hi_t = r_hi_cur * (1.0 - aw_t) + w_ub6[5] * aw_t
     return y_floor_t, y_ceil_t, z_floor_t, z_ceil_t, p_floor_t, p_ceil_t, r_lo_t, r_hi_t
 
 
@@ -530,3 +571,30 @@ def eval_wrist_corridor_wall(j, val, lo_j, hi_j, w_scale_j):
         hb, dhb = smooth_hinge(val - hi_j, del_b)
         return sb * hb, sb * dhb
     return 0.0, 0.0
+
+
+@njit(cache=True, nogil=True)
+def eval_elbow_reach_angle(dx, dy, dz, inv_L):
+    """Single-source elbow extension angle ``th_deg`` and chain-rule factor ``(dth/dr) / r`` from shoulder->wrist vector."""
+    r = math.sqrt(dx * dx + dy * dy + dz * dz)
+    u = r * inv_L
+    rad2deg_2 = 360.0 / math.pi
+    u_cap = 0.995
+    if u > u_cap:
+        return rad2deg_2 * math.asin(u_cap), 0.0
+    th = rad2deg_2 * math.asin(u)
+    if r <= 1e-6:
+        return th, 0.0
+    return th, rad2deg_2 * inv_L / (r * math.sqrt(1.0 - u * u))
+
+
+@njit(cache=True, nogil=True)
+def eval_elbow_vel_guard_res(th0, th1, inv_dt, k_el):
+    """Single-source C2 elbow-angle-rate guard ``(res, dres_dth1)`` (``dres_dth0 = -dres_dth1``); zero below threshold."""
+    v_el = (th1 - th0) * inv_dt
+    av = v_el if v_el >= 0.0 else -v_el
+    if av <= ELBOW_VEL_GUARD_DEG_S:
+        return 0.0, 0.0
+    sgn = 1.0 if v_el > 0.0 else -1.0
+    h, dh = smooth_hinge(av - ELBOW_VEL_GUARD_DEG_S, ELBOW_VEL_HINGE_DELTA_DEG_S)
+    return k_el * h, k_el * dh * sgn * inv_dt

@@ -213,22 +213,30 @@ class TestKernelsAndPool(unittest.TestCase):
         self.assertIsNotNone(by_p[67]['roll_group_keys'])
         self.assertEqual(len(by_p[67]['roll_group_keys']), 4)
 
-        # Feasible 2-note octave (164.4 mm) and 3-note treble octave chord must NOT be falsely rolled
+        # Rig-calibrated 2-note octave (164.4 mm) and fast 3-note octave chord:
+        # adult hand keeps them unrolled; petite 121 mm hand auto-rolls cleanly without impossible overlap
         oct2 = {
             1: SimpleNamespace(id=1, pitch=55, digit=5, velocity=80, onset=1.0, touch=0.97, release=1.4, pedal_release=1.4, earliest_release=1.03, score_end=1.4),
             2: SimpleNamespace(id=2, pitch=67, digit=1, velocity=80, onset=1.0, touch=0.97, release=1.4, pedal_release=1.4, earliest_release=1.03, score_end=1.4),
         }
-        res_oct2 = schedule.clean_hand_notes(oct2, keys_raw, 'L', max_pair_span=small_span)
-        self.assertEqual({round(r['start'], 4) for r in res_oct2}, {1.0})
-        self.assertTrue(all(r['roll_group_keys'] is None for r in res_oct2))
+        res_oct2_adult = schedule.clean_hand_notes(oct2, keys_raw, 'L', max_pair_span=adult_span)
+        self.assertEqual({round(r['start'], 4) for r in res_oct2_adult}, {1.0})
+        self.assertTrue(all(r['roll_group_keys'] is None for r in res_oct2_adult))
+
+        res_oct2_small = schedule.clean_hand_notes(oct2, keys_raw, 'L', max_pair_span=small_span)
+        self.assertGreater(max(r['start'] for r in res_oct2_small) - min(r['start'] for r in res_oct2_small), 0.02)
+        by_p2 = {r['pitch']: r for r in res_oct2_small}
+        self.assertLess(by_p2[55]['release'], by_p2[67]['touch'])
 
         oct3 = {
             1: SimpleNamespace(id=1, pitch=87, digit=1, velocity=80, onset=1.0, touch=0.97, release=1.2, pedal_release=1.2, earliest_release=1.03, score_end=1.2),
             2: SimpleNamespace(id=2, pitch=96, digit=4, velocity=80, onset=1.0, touch=0.97, release=1.2, pedal_release=1.2, earliest_release=1.03, score_end=1.2),
             3: SimpleNamespace(id=3, pitch=99, digit=5, velocity=80, onset=1.0, touch=0.97, release=1.2, pedal_release=1.2, earliest_release=1.03, score_end=1.2),
         }
-        res_oct3 = schedule.clean_hand_notes(oct3, keys_raw, 'R', max_pair_span=small_span)
-        self.assertEqual({round(r['start'], 4) for r in res_oct3}, {1.0})
+        res_oct3_adult = schedule.clean_hand_notes(oct3, keys_raw, 'R', max_pair_span=adult_span)
+        self.assertEqual({round(r['start'], 4) for r in res_oct3_adult}, {1.0})
+        res_oct3_small = schedule.clean_hand_notes(oct3, keys_raw, 'R', max_pair_span=small_span)
+        self.assertGreater(max(r['start'] for r in res_oct3_small) - min(r['start'] for r in res_oct3_small), 0.02)
 
         # Impossible 2-note 10th (219.2 mm) still rolls cleanly on a small hand
         tenth2 = {
@@ -419,13 +427,13 @@ class TestKernelsAndPool(unittest.TestCase):
 
     def test_idle_mcp_headroom_over_black_keys(self):
         from performer.livelier_faster_rewrite import biomechanics
-        # At q1=+5.0 deg: active digit hits MCP lift wall (rm > 0); idle digit gets smooth +5.5 deg headroom (rm == 0)
-        res_act = biomechanics.eval_digit_arch_walls(2, 0.0, 5.0, 24.0, 16.0, 0.0, -10.0, 24.0, 16.0, 0.0, 1.0, 0.5, 1.0, 1.0)
-        res_idl = biomechanics.eval_digit_arch_walls(2, 0.0, 5.0, 24.0, 16.0, 0.0, -10.0, 24.0, 16.0, 0.0, 0.0, 0.5, 1.0, 1.0)
+        # At q1=-3.5 deg: active digit hits MCP guard (-4.0 deg, rm > 0); idle digit gets smooth headroom (-3.0 deg, rm == 0)
+        res_act = biomechanics.eval_digit_arch_walls(2, 0.0, -3.5, 24.0, 16.0, 0.0, -10.0, 24.0, 16.0, 0.0, 1.0, 0.5, 1.0, 1.0)
+        res_idl = biomechanics.eval_digit_arch_walls(2, 0.0, -3.5, 24.0, 16.0, 0.0, -10.0, 24.0, 16.0, 0.0, 0.0, 0.5, 1.0, 1.0)
         self.assertGreater(res_act[10], 0.0)
         self.assertEqual(res_idl[10], 0.0)
-        # Beyond +7.0 deg even idle digit still hits the smooth C2 anti-hyperextension guard
-        res_idl_hi = biomechanics.eval_digit_arch_walls(2, 0.0, 10.0, 24.0, 16.0, 0.0, -10.0, 24.0, 16.0, 0.0, 0.0, 0.5, 1.0, 1.0)
+        # Beyond -3.0 deg (e.g. -1.0 deg) even idle digit hits the smooth C2 anti-cocking guard (eliminates flat/cocked downward poking)
+        res_idl_hi = biomechanics.eval_digit_arch_walls(2, 0.0, -1.0, 24.0, 16.0, 0.0, -10.0, 24.0, 16.0, 0.0, 0.0, 0.5, 1.0, 1.0)
         self.assertGreater(res_idl_hi[10], 0.0)
 
     def test_smooth_pad_gap_early_narrow_channel_funnel(self):
@@ -551,10 +559,10 @@ class TestKernelsAndPool(unittest.TestCase):
             lap_arc_w=np.zeros(T, dtype=np.float64),
         )
         _, _, hh = schedule._build_hover_tracks(by_digit, times, act_p, keys_raw, air, 'R', None, lambda v: 0.45)
-        # Agile concert-pianist pre-lift (12-26 mm apex) with C2 zero-landing-velocity placement near touch
+        # Slow isolated note stays close to keytop (2-6 mm caress entry) with C2 zero-landing-velocity placement near touch
         pre = (times >= 0.25) & (times < 0.50)
-        self.assertGreaterEqual(float(hh[pre, 2].max()), 0.011)
-        self.assertLessEqual(float(hh[pre, 2].max()), 0.028)
+        self.assertGreaterEqual(float(hh[pre, 2].max()), 0.002)
+        self.assertLessEqual(float(hh[pre, 2].max()), 0.006)
         self.assertLess(float(hh[np.argmin(np.abs(times - 0.483)), 2]), 0.0025)
 
     def test_sequential_arpeggio_roll_and_petite_vs_adult_octave(self):

@@ -488,11 +488,11 @@ def _finger_mats_and_rot_into(
 @njit(cache=True, nogil=True)
 def _bake_hand_chunk(i0, i1, arm, hg, hf, inp, out):
     max_arm = arm.l1 + arm.l2
-    d_knee = 0.980 * max_arm
-    d_cap = 0.995 * max_arm
+    d_knee = 0.955 * max_arm
+    d_cap = 0.978 * max_arm
     d_span = d_cap - d_knee if (d_cap - d_knee) > 1e-6 else 1e-6
     min_arm_clamp = abs(arm.l1 - arm.l2) + 0.002
-    max_arm_clamp = 0.992 * max_arm
+    max_arm_clamp = 0.978 * max_arm
 
     m0 = np.empty((4, 4), dtype=np.float64)
     m1 = np.empty((4, 4), dtype=np.float64)
@@ -528,7 +528,7 @@ def _bake_hand_chunk(i0, i1, arm, hg, hf, inp, out):
         dist_arm = math.sqrt(ax * ax + ay * ay + az * az)
         ext_ratio = dist_arm / (max_arm if max_arm > 1e-6 else 1e-6)
         arm_ok = True
-        if ext_ratio > 0.980 and dist_arm > 1e-6:
+        if dist_arm > d_knee and dist_arm > 1e-6:
             d_soft = d_knee + d_span * math.tanh((dist_arm - d_knee) / d_span)
             sc_d = d_soft / dist_arm
             wx = sx + ax * sc_d; wy = sy + ay * sc_d; wz = sz + az * sc_d

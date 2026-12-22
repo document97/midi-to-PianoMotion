@@ -36,8 +36,8 @@ flowchart TD
 | 类别 | 机制要点 |
 |---|---|
 | **指弓与多态手型** | 强 PIP 拱形 + 灵活 MCP 主击键铰链（主动 PIP 独立、按底键床柔顺卸载）；8 套演奏/悬空原型（`SHAPE_CURVED`/`ELONGATED`/`CARESS`/`VAULTED`/`IDLE_CASCADE`/`IDLE_OPEN`/`IDLE_VAULTED`/`DRAPED_AIR`）+ 2 套休止分级原型（`SHAPE_IDLE_REST_SHORT`/`LONG`）；空闲 MCP 微抬保黑键净空；C2 平滑护墙防折叠与过伸 |
-| **解剖耦合与拇食指净空** | 双态 PIP–DIP 协同（`0.68`，悬空锁紧、触键柔顺）；MCP 侧副韧带屈曲-展收耦合（弯曲 >26° 最多收窄 28%）；基于 `rig.web` 的指蹼限位与扇面均衡，强化 `1–2` 拇食指防拥挤（`LATERAL_BOUNDS[1]` 尺侧收紧至 `10°`、`WEB_MIN_SPREAD_DEG[0]=26.5°`、`WEB_PINCH_K=24.0`）；双层 MCP+PIP 腱间联合（JT） |
-| **腕臂走廊与三轴阻尼松腕** | 自然略低手腕高度（`PLAY_PAD_CLEARANCE_M=14.0 mm`、`PLAY_PITCH_NOMINAL_DEG=17.5°`，手背相对小臂保持微仰角）；不对称三轴二阶弹簧阻尼（`ω_n=13.5, ζ=0.54`，沉腕缓冲充分、抬手与句末挑腕克制、非回腿目标俯仰下限 `+2.5°`）+ 轻柔连奏微脉冲 + Z 轴 60 Hz 抑振（`W_WD2[2]=5.8, W_WD3[2]=0.088`）；非对称尺/桡偏护墙（`-21°..+28°`）；拇指 CMC 耦合旋前（`±7.5°`）；C2 软臂长护墙（`0.980 * (l1 + l2)`） |
+| **解剖耦合、单音/和弦解耦与拇食指净空** | 双态 PIP–DIP 协同（`0.68`，悬空锁紧、触键柔顺）；MCP 侧副韧带屈曲-展收耦合（弯曲 >26° 最多收窄 28%）；基于 `rig.web` 的指蹼限位与扇面均衡，强化 `1–2` 拇食指防拥挤（`LATERAL_BOUNDS[1]` 尺侧收紧至 `10°`、`WEB_MIN_SPREAD_DEG[0]=26.5°`、`WEB_PINCH_K=24.0`）；单音（`chord_t=0`）与和弦（`chord_t=1`）解耦侧摆墙与指蹼上限，横向松弛门控为 `wf_t * chord_t` 防止高斯平展外泄到单音；双层 MCP+PIP 腱间联合（JT） |
+| **腕臂走廊、近肘摆动与手肘角速度护栏** | 自然略低手腕高度（`PLAY_PAD_CLEARANCE_M=14.0 mm`、`PLAY_PITCH_NOMINAL_DEG=14.0°`）；三轴二阶阻尼弹簧手腕（`ω_n=13.5, ζ=0.74`）与 60 Hz 最小急动度平滑（`W_WD2[2]=7.6, W_WD3[2]=0.115`）；单音外翻上限 `14.8°`（和弦平滑展宽至 `19.5°`）；30/60 Hz 同步单音/和弦双级 C2 尺/桡偏护墙（单音 `-8.5°..+10.5°` / 应急 `-14.5°..+16.5°`，和弦放宽至 `-10.5°..+12.0°`）；近肘虚圆心比例跟随（`ELBOW_FOLLOW=0.13`）+ 两级 C2 臂长护墙（`0.935 / 0.965 * (l1 + l2)`）+ 单源解析 C2 手肘角速度护栏（`>370 deg/s` 启动，常规演奏零代价）；拇指 CMC 耦合旋前（`±7.5°`） |
 | **接触、Y 轴平稳与静摩擦** | Boltzmann 平滑支撑指腹（`tau = 1.2–1.5 mm`）；`eval_idle_hover_contact` 对进入黑键区空闲指自动抬升 `12 mm` 黑键净空；统一白键宏 Y 基线 + `±0.55 s` 乐句 Y 包络 + 白键宽舒适悬停 Y 带 + 动态窄颈区；库仑静摩擦触键锁 X、随深度渐进锁 Y |
 | **3D 碰撞、躯干眼神与起/收手** | 1 mm 高度场水平排斥 + 耦合 Hessian 内同手（`1.2 mm`）/双手（`13 mm` 皮肤净空）胶囊避让 + `L_over_R` 平滑抬升弧；腰部优先躯干倾侧（`torso.py`/`torso_fast.py`）与防摇头眼-头-手提前跟随（`eyes.py`）；长休止（≥1.2 s）停外侧并抬高 `30 mm` 微曲收拢，短休止（0.40–1.2 s）真实侵入时门控侧移，早段 `OPENING_NO_LAP_SECONDS = 10.0` 内不落腿；起/收手为 `3.3–3.5 s` 单峰弧线 + PCHIP 弧长重定时 + 全指 3D 净空迭代 + `gravity_fingers` C1 键床前立面窗 ODE |
 
@@ -76,7 +76,7 @@ blender -b your_scene.blend --python-exit-code 1 `
 
 - **单一真理源**：参数统一收敛在 `config.py`；30 Hz / 60 Hz / 线搜索共用 `biomechanics.py` 与 `kernels.py` 单源核。
 - **职责单一**：按清晰职责拆分小模块（`note_prep`/`schedule`/`expression`/`intro_outro`），所有改进均通过通用生物力学与优化机制实现，不做单曲特判。
-- **自动锁死的底层护栏（78 项单测）**：纯 CPU `float64`、零 OpenMP `prange`/`parallel=True`、`@njit` ≤24 参数、V1/Blender 无 `numba` 洁净导入、26-DOF 解析梯度（含大腕偏角与双手胶囊碰撞）vs 中心有限差分一致，以及空闲手/黑键净空/腰部躯干/眼头跟随/Y 轴/规划器/踏板与边界条件回归（配合 [`../../checks/motion_quality_audit.py`](../../checks/motion_quality_audit.py) 离线质检）。
+- **自动锁死的底层护栏（78 项单测）**：纯 CPU `float64`、零 OpenMP `prange`/`parallel=True`、`@njit` ≤24 参数、V1/Blender 无 `numba` 洁净导入、26-DOF 解析梯度（含单音/和弦解耦、C2 手肘角速度护栏、大腕偏角与双手胶囊碰撞）vs 中心有限差分一致，以及长指比例跨度/滚奏转枢、空闲手/黑键净空/腰部躯干/眼头跟随/Y 轴/规划器/踏板与边界条件回归（配合 [`../../checks/motion_quality_audit.py`](../../checks/motion_quality_audit.py) 五维离线质检）。
 - **缓存与文档同步**：新增公共编译模块须纳入 `__init__.py` 缓存失效监控（改外部内联常量时手动清 `livelier_faster_rewrite/__pycache__/*.nb*`）；架构变更同步更新本文档与 `tests/`。
 
 ---

@@ -184,7 +184,7 @@ def initial_state(rest_x=None):
 class Planner:
     def __init__(self, score, instrument, weights=Weights(), beam_width=48, finger_options=4, model=None,
                  outer_voice_bonus=1., pair_table=None, pair_strain=None, shape_penalty=None, rest_x=None, reach_x=None,
-                 hand_split='soft', allow_crossing=True):
+                 hand_split='soft', allow_crossing=True, bimanual_span_max=None, arm_len=None):
         """``pair_table``: two-finger feasibility of the animated rig (performer.reach_table); without it
         the fixed-palm screens are used. ``shape_penalty``: {(hand, frozenset of (note, finger) on the keys)}: cost
         of the animated hand's awkwardness in that shape (performer.pipeline.awkward_shapes); the search weighs it
@@ -203,6 +203,8 @@ class Planner:
         self.shape_penalty = shape_penalty or {}
         self.rest_x = rest_x
         self.reach_x = reach_x or {}
+        self.bimanual_span_max = None if bimanual_span_max is None else float(bimanual_span_max)
+        self.arm_len = None if arm_len is None else float(arm_len)
         self.hand_split = hand_split
         self.allow_crossing = allow_crossing
         self.last_reason = None
@@ -364,9 +366,25 @@ class Planner:
                 start = hs.last_touch if hs.last_touch >= hs.pin_release else hs.pin_release
             if start > latest_start + 1e-9:
                 return self._reject('travel_too_fast')
-            spd = travel / max(deadline - start, 1e-4) - w.soft_speed
+            avg_spd = travel / max(deadline - start, 1e-4)
+            spd = avg_spd - w.soft_speed
             if spd > 0.:
                 cost += w.speed_excess * spd
+            # Rig-proportional ballistic arm-leap angular-velocity guard: short hand shifts
+            # (<= 0.38 * arm_len) are cushioned by fingers/wrist, whereas large ballistic leaps must
+            # be carried by the elbow/upper-arm where peak angular velocity scales as avg_spd / arm_len.
+            # Evaluate against earliest feasible departure (pedalled notes may lift earlier without
+            # audible shortening) so held-to-deadline pedalled notes are never falsely penalized.
+            if self.arm_len is not None and travel > 0.38 * self.arm_len:
+                earliest_start = hs.last_touch if hs.last_touch >= hs.pin_release else hs.pin_release
+                for h in lifted:
+                    if h.earliest > earliest_start:
+                        earliest_start = h.earliest
+                min_spd = travel / max(deadline - earliest_start, 1e-4)
+                v_norm = min_spd / self.arm_len
+                if v_norm > 4.0:
+                    ex = v_norm - 4.0
+                    cost += 16.0 * ex + 36.0 * ex * ex
         for h, (_, r) in zip(lifted, releases):
             cost += self._lift_cost(h, r)
         shape_cost, crossed = self._shape_cost(hand, hs, group, kept, incoming)
@@ -951,6 +969,16 @@ class Planner:
                     lo_none = lo_pose is None
                     for ro, ro_st, ro_pose, ro_x, ro_sig, r_edge, r_cmask in r_opts_e:
                         if lo_none or ro_pose is None or lo_x <= ro_x + 1e-9:
+                            # Rig-derived simultaneous two-hand span limit: when both hands play/hold at
+                            # opposite extremes, the torso cannot lean left and right simultaneously; omit
+                            # the unreachable extreme note cleanly instead of forcing >800 deg/s elbow snaps.
+                            if (
+                                self.bimanual_span_max is not None
+                                and (not lo_none) and (ro_pose is not None)
+                                and (n_ln or lo_st.held) and (n_rn or ro_st.held)
+                                and (ro_x - lo_x) > self.bimanual_span_max
+                            ):
+                                continue
                             if l_edge is not None and r_edge is not None and l_edge[0] > r_edge[0]:
                                 w_e = l_edge[1] if l_edge[1] < r_edge[1] else r_edge[1]
                                 apart = w_ho * w_e * (l_edge[0] - r_edge[0])
@@ -975,6 +1003,16 @@ class Planner:
                                     )
                         else:
                             if not cr_both_ok or ro_x < -.02:
+                                continue
+                            # Hard anatomical crossing safety: never cross L past its comfortable cross-body
+                            # reach (avoids 165-180 deg elbow hyperextension on petite arms), and never strike
+                            # L_over_R simultaneously over an active multi-note R chord (both wrists pinned at
+                            # keybed height guarantees forearm-through-forearm penetration).
+                            if lo_x > CROSS_COMFORT_X:
+                                continue
+                            if 'L' in self.reach_x and lo_x > self.reach_x['L'][1] - .06:
+                                continue
+                            if n_ln and (n_rn >= 2 or (r_cmask and r_cmask.bit_count() >= 2)):
                                 continue
                             if not st_crossed:
                                 if not n_ln or lo_x <= prev_lx + .02:

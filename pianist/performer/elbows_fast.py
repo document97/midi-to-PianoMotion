@@ -9,7 +9,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .arm import ELBOW_BODY, ELBOW_FOLLOW, ELBOW_OUT
+from .arm import ELBOW_BODY, ELBOW_FOLLOW, ELBOW_FOLLOW_MACRO_EXCESS, ELBOW_OUT, ELBOW_SWING_ZONE_RATIO
 from .nb_pool import dispatch_chunks, get_outer_pool
 
 njit = None
@@ -21,6 +21,8 @@ except ImportError:
 
 _ELBOW_OUT_F = float(ELBOW_OUT)
 _ELBOW_FOLLOW_F = float(ELBOW_FOLLOW)
+_ELBOW_SWING_ZONE_F = float(ELBOW_SWING_ZONE_RATIO)
+_ELBOW_MACRO_EXCESS_F = float(ELBOW_FOLLOW_MACRO_EXCESS)
 _ELBOW_BODY_F = float(ELBOW_BODY)
 
 
@@ -201,7 +203,7 @@ if njit is not None:
         ey = cy + rad * (ct * ty + st * qy)
         ez = cz + rad * (ct * tz + st * qz)
         dx = ex - px; dy = ey - py; dz = ez - pz
-        val = 3.5 * dx * dx + dy * dy + 7.5 * dz * dz
+        val = 4.5 * dx * dx + dy * dy + 6.8 * dz * dz
         hi_z = ez - wz - 0.015
         if hi_z > 0.0:
             val += 24.0 * hi_z * hi_z
@@ -217,7 +219,13 @@ if njit is not None:
         if not ok:
             return False, 0.0, 0.0, 0.0, 0.0
         rest_x = sx + side * _ELBOW_OUT_F
-        px = rest_x + _ELBOW_FOLLOW_F * (wx - rest_x)
+        dx_w = wx - rest_x
+        adx = abs(dx_w)
+        extra = adx - _ELBOW_SWING_ZONE_F * l2
+        if extra < 0.0:
+            extra = 0.0
+        mag_dx = _ELBOW_FOLLOW_F * adx + _ELBOW_MACRO_EXCESS_F * (extra * extra) / (extra + 0.25 * l2)
+        px = rest_x + (mag_dx if dx_w >= 0.0 else -mag_dx)
         py = sy + 0.055
         pz = wz - 0.032
         best_c = 1e30

@@ -13,7 +13,7 @@ from scipy.linalg import cholesky_banded, cho_solve_banded
 from scipy.sparse import eye as sp_eye
 from scipy.sparse.linalg import spsolve
 
-from ..arm import PALM_PITCH
+from ..arm import ELBOW_FOLLOW, PALM_PITCH
 from ..nb_pool import DEFAULT_WORKERS, dispatch_chunks, ensure_compiled, get_pool
 from ..posture import damped_palm_yaw
 from .biomechanics import (
@@ -27,6 +27,9 @@ from .biomechanics import (
 )
 from .config import (
     ARM_REACH_GUARD_K,
+    ARM_REACH_HARD_DELTA_M,
+    ARM_REACH_HARD_K,
+    ARM_REACH_HARD_RATIO,
     ARM_REACH_HINGE_DELTA_M,
     ARM_REACH_SOFT_RATIO,
     LONG_REST_LAP_SECONDS,
@@ -180,6 +183,11 @@ def _solve_digit_timeline_30(di, st, hg, hf, n_iters, gap_all):
         lam3 = st.lam_hit[t, di]
         s_no = st.s_neck_open[t]
         w_flat_t = st.w_flat[t]
+        n_act_c = 0
+        for k_c in range(5):
+            if st.act_pitches[t, k_c] >= 21:
+                n_act_c += 1
+        chord_t = 1.0 if n_act_c >= 2 else 0.0
         is_act = (p_act >= 21)
         act_u = 1.0 if is_act else 0.0
         dep_arch = dep if is_act else 0.0
@@ -229,7 +237,7 @@ def _solve_digit_timeline_30(di, st, hg, hf, n_iters, gap_all):
                 r0[3] = pen * w_pen
                 ra0, d0, ra1, d1, ra2, d2, ra3, d3, rl, drl, rm, drm, rp, drp, rd, drd = eval_digit_arch_walls(
                     di, q[0], q[1], q[2], q[3], q4_pref[0], q4_pref[1], q4_pref[2], q4_pref[3],
-                    dep_arch, act_u, w_flat_t, s_30, s_30,
+                    dep_arch, act_u, w_flat_t, s_30, s_30, chord_t,
                 )
                 rsyn, j2_syn, j3_syn = eval_pip_dip_synergy(di, q[2], q[3], act_u, s_30)
                 r0[4] = ra0; r0[5] = ra1; r0[6] = ra2; r0[7] = ra3
@@ -366,7 +374,7 @@ def _solve_digit_timeline_30(di, st, hg, hf, n_iters, gap_all):
                     ct = 0.5 * (e0 * e0 + e1 * e1 + e2 * e2 + e3 * e3)
                     ta0, _, ta1, _, ta2, _, ta3, _, tl, _, tm, _, tp, _, td, _ = eval_digit_arch_walls(
                         di, qt[0], qt[1], qt[2], qt[3], q4_pref[0], q4_pref[1], q4_pref[2], q4_pref[3],
-                        dep_arch, act_u, w_flat_t, s_30, s_30,
+                        dep_arch, act_u, w_flat_t, s_30, s_30, chord_t,
                     )
                     tsyn, _, _ = eval_pip_dip_synergy(di, qt[2], qt[3], act_u, s_30)
                     ct += 0.5 * (ta0 * ta0 + ta1 * ta1 + ta2 * ta2 + ta3 * ta3 + tl * tl + tm * tm + tp * tp + td * td + tsyn * tsyn)
@@ -519,6 +527,11 @@ def _eval_envelope_phase_b_chunk(i0, i1, st, hg, hf, g_eff, H_eff):
         palm_rot3_into(R_rp[2], st.W6[t, 3], st.W6[t, 4], st.W6[t, 5] + h_ang,
                        hg.palm_bake, hg.palm_axis, hg.palm_forward, hg.palm_scale)
 
+        n_act_w = 0
+        for k_c in range(5):
+            if st.act_pitches[t, k_c] >= 21:
+                n_act_w += 1
+        chord_w = 1.0 if n_act_w >= 2 else 0.0
         for di in range(5):
             p_act = st.act_pitches[t, di]
             if p_act < 21:
@@ -564,7 +577,7 @@ def _eval_envelope_phase_b_chunk(i0, i1, st, hg, hf, g_eff, H_eff):
             ra0, d0, ra1, d1, ra2, d2, ra3, d3, rl, drl, rm, drm, rp, drp, rd, drd = eval_digit_arch_walls(
                 di, q0, q1, q2, q3,
                 st.q_pref[t, di, 0], st.q_pref[t, di, 1], st.q_pref[t, di, 2], st.q_pref[t, di, 3],
-                dep, 1.0, st.w_flat[t], s_30, s_30,
+                dep, 1.0, st.w_flat[t], s_30, s_30, chord_w,
             )
             rsyn, j2_syn, j3_syn = eval_pip_dip_synergy(di, q2, q3, 1.0, s_30)
             r0[4] = ra0; r0[5] = ra1; r0[6] = ra2; r0[7] = ra3
@@ -785,14 +798,18 @@ def _add_wrist_window_priors_30(W_w, g_w, H_w, pr):
         act_t = pr.act_any_w[t]
         ae_t = pr.act_env_w[t]
         wf_t = pr.wflat_w[t]
+        n_act_t = pr.n_act_w[t]
+        chord_t = 1.0 if n_act_t >= 2 else 0.0
         y_floor_t, y_ceil_t, z_floor_t, z_ceil_t, p_floor_t, p_ceil_t, r_lo_t, r_hi_t = eval_wrist_playing_corridor(
             aw_t, ae_t, wf_t,
-            pr.y_lo_play, pr.z_lo_play, pr.r_lo_play, pr.r_hi_play, pr.nw_y, white_top, w_lb6, w_ub6,
+            pr.y_lo_play, pr.z_lo_play, pr.r_lo_play, pr.r_hi_play, pr.nw_y, white_top, w_lb6, w_ub6, chord_t,
         )
         ov_anc_t = pr.w_ov_anc[t]
 
         for j in range(6):
             pref_w = eval_wrist_pref_weight(j, aw_t, ae_t, pr.dist_w[t], wf_t, True) * pr.w_pref_boost[t, j]
+            if j == 3 and n_act_t >= 2:
+                pref_w *= (0.38 if n_act_t == 2 else 0.22)
             sc = pref_w / w_scales[j]
             sc2 = sc * sc
             wv = W_w[t, j]
@@ -816,17 +833,29 @@ def _add_wrist_window_priors_30(W_w, g_w, H_w, pr):
             dv2 = W_w[t, 2] - pr.sh_w[t, 2]
             dist = math.sqrt(dv0 * dv0 + dv1 * dv1 + dv2 * dv2)
             if dist > pr.r_soft_lim and dist > 1e-6:
-                h_r, dh_r = smooth_hinge(dist - pr.r_soft_lim, ARM_REACH_HINGE_DELTA_M)
-                r_arm = ARM_REACH_GUARD_K * h_r
-                j_rad = ARM_REACH_GUARD_K * dh_r
                 inv_d = 1.0 / dist
                 u0 = dv0 * inv_d; u1 = dv1 * inv_d; u2 = dv2 * inv_d
+                k_soft_arm = ARM_REACH_GUARD_K * (0.05 + 0.95 * ae_t)
+                h_r, dh_r = smooth_hinge(dist - pr.r_soft_lim, ARM_REACH_HINGE_DELTA_M)
+                r_arm = k_soft_arm * h_r
+                j_rad = k_soft_arm * dh_r
                 jr_r = j_rad * r_arm
                 jr2 = j_rad * j_rad
                 g_w[t, 0] += jr_r * u0; g_w[t, 1] += jr_r * u1; g_w[t, 2] += jr_r * u2
                 H_w[t, 0, 0] += jr2 * u0 * u0; H_w[t, 0, 1] += jr2 * u0 * u1; H_w[t, 0, 2] += jr2 * u0 * u2
                 H_w[t, 1, 0] += jr2 * u1 * u0; H_w[t, 1, 1] += jr2 * u1 * u1; H_w[t, 1, 2] += jr2 * u1 * u2
                 H_w[t, 2, 0] += jr2 * u2 * u0; H_w[t, 2, 1] += jr2 * u2 * u1; H_w[t, 2, 2] += jr2 * u2 * u2
+                r_hard_lim = pr.r_soft_lim * (ARM_REACH_HARD_RATIO / ARM_REACH_SOFT_RATIO)
+                if dist > r_hard_lim:
+                    h_rh, dh_rh = smooth_hinge(dist - r_hard_lim, ARM_REACH_HARD_DELTA_M)
+                    r_arm_h = ARM_REACH_HARD_K * h_rh
+                    j_rh = ARM_REACH_HARD_K * dh_rh
+                    jr_rh = j_rh * r_arm_h
+                    jr2_h = j_rh * j_rh
+                    g_w[t, 0] += jr_rh * u0; g_w[t, 1] += jr_rh * u1; g_w[t, 2] += jr_rh * u2
+                    H_w[t, 0, 0] += jr2_h * u0 * u0; H_w[t, 0, 1] += jr2_h * u0 * u1; H_w[t, 0, 2] += jr2_h * u0 * u2
+                    H_w[t, 1, 0] += jr2_h * u1 * u0; H_w[t, 1, 1] += jr2_h * u1 * u1; H_w[t, 1, 2] += jr2_h * u1 * u2
+                    H_w[t, 2, 0] += jr2_h * u2 * u0; H_w[t, 2, 1] += jr2_h * u2 * u1; H_w[t, 2, 2] += jr2_h * u2 * u2
 
         if aw_t < 0.35:
             fx = 0.0; fy = 0.0; dfx_dwx = 0.0
@@ -836,13 +865,14 @@ def _add_wrist_window_priors_30(W_w, g_w, H_w, pr):
                 dfx_dwx = 1.0
             elif pr.has_sh:
                 rest_ex = pr.sh_w[t, 0] + side * 0.045
-                el_x = rest_ex + 0.32 * (W_w[t, 0] - rest_ex)
+                el_x = rest_ex + ELBOW_FOLLOW * (W_w[t, 0] - rest_ex)
                 fx = W_w[t, 0] - el_x
                 fy = W_w[t, 1] - (pr.sh_w[t, 1] + 0.055)
-                dfx_dwx = 0.68
+                dfx_dwx = 1.0 - ELBOW_FOLLOW
             if fy > 0.03:
                 fyaw = math.degrees(math.atan2(fx, fy))
-                r_dev, j_dev = eval_wrist_dev_guard(W_w[t, 3], fyaw, side, 1.0 - 0.45 * wf_t)
+                dev_chord_sc = 1.0 if n_act_t <= 1 else (0.28 if n_act_t == 2 else 0.12)
+                r_dev, j_dev = eval_wrist_dev_guard(W_w[t, 3], fyaw, side, dev_chord_sc * (1.0 - 0.35 * wf_t), chord_t)
                 if r_dev != 0.0:
                     inv_r2 = (180.0 / math.pi) / (fx * fx + fy * fy)
                     j0 = j_dev * (fy * inv_r2) * dfx_dwx
@@ -984,7 +1014,7 @@ def solve_hand_spacetime_alm(
     all_hand_intervals=None, long_rest_s=LONG_REST_LAP_SECONDS, coarse_only=False,
     bed_front_y=None, bed_bottom_z=None, draw_back_min=0.0,
     solver=None, use_coupled26=True,
-    other_W60=None, other_joints60=None, other_rad=None,
+    other_W60=None, other_joints60=None, other_rad=None, other_elbows_30=None,
     coupled_iters=14, warm_W60=None, warm_Q60=None,
     quick_reaches=None, musical_intent=None,
     cached_sched60=None, is_polish=None, other_cleaned=None,
@@ -1034,6 +1064,8 @@ def solve_hand_spacetime_alm(
                 if shoulders_30 is not None else None)
         el60 = (np.column_stack([np.interp(times_60, times_30, elbows_30[:, c]) for c in range(3)])
                 if elbows_30 is not None else None)
+        oel60 = (np.column_stack([np.interp(times_60, times_30, other_elbows_30[:, c]) for c in range(3)])
+                 if other_elbows_30 is not None else None)
         W60_in = warm_W60
         if lap_pose6 is not None and np.any(sched60['lap_arc_w'] > 1e-4):
             aw60 = sched60['lap_arc_w'][:, None]
@@ -1049,6 +1081,7 @@ def solve_hand_spacetime_alm(
             w_lb6, w_ub6, lap_pose6=lap_pose6, lap_f=lap_f,
             shoulders_60=sh60, elbows_60=el60,
             other_W60=other_W60, other_joints60=other_joints60, other_rad=other_rad,
+            other_elbows_60=oel60,
             n_iters=coupled_iters, is_polish=eff_polish,
         )
         W30 = np.column_stack([np.interp(times_30, times_60, W60[:, c]) for c in range(6)])
@@ -1085,25 +1118,25 @@ def solve_hand_spacetime_alm(
             fy = wy_t - float(elbows_30[t, 1])
         elif shoulders_30 is not None:
             rest_ex = float(shoulders_30[t, 0]) + side * 0.045
-            el_x = rest_ex + 0.32 * (wx_t - rest_ex)
+            el_x = rest_ex + ELBOW_FOLLOW * (wx_t - rest_ex)
             fx = wx_t - el_x
             fy = wy_t - (float(shoulders_30[t, 1]) + 0.055)
         else:
             sh0 = arm.pre_upper_world[:3, 3]
             rest_ex = float(sh0[0]) + side * 0.045
-            el_x = rest_ex + 0.32 * (wx_t - rest_ex)
+            el_x = rest_ex + ELBOW_FOLLOW * (wx_t - rest_ex)
             fx = wx_t - el_x
             fy = wy_t - (float(sh0[1]) + 0.055)
         if fy > 0.03:
             fyaw = math.degrees(math.atan2(fx, fy))
             cap_y = WRIST_YAW_CAP_RADIAL if (side != 0.0 and fyaw * side > 0.0) else WRIST_YAW_CAP_ULNAR
             a_req = abs(fyaw)
-            a_eff = cap_y * math.tanh(a_req / max(cap_y, 1e-6))
+            a_eff = cap_y * math.tanh(0.25 * a_req / max(cap_y, 1e-6))
             yp_t = -math.copysign(max(0.0, a_req - a_eff), fyaw)
             if yb30 is not None:
                 yp_t = max(-40.0, min(40.0, yp_t + float(yb30[t])))
             yaw_pref_raw[t] = yp_t
-    sched30['w_pref'][:, 3] = _gauss_1d(yaw_pref_raw, dt30, 0.16)
+    sched30['w_pref'][:, 3] = _gauss_1d(yaw_pref_raw, dt30, 0.045)
 
     z_lo_play = float(sched30['z_lo_play'])
     y_lo_play = float(nw[1]) - 0.018
@@ -1220,6 +1253,7 @@ def solve_hand_spacetime_alm(
             ow_w=ow_w if ow_w is not None else np.zeros((1, 6), dtype=np.float64), has_ow=(ow_w is not None),
             w_pref_boost=sched30['w_pref_boost'][s0:s1],
             act_env_w=sched30['act_env'][s0:s1],
+            n_act_w=np.sum(act_p_w >= 21, axis=1).astype(np.int64),
         )
 
         Q_w = qpref_w.copy()
@@ -1414,11 +1448,14 @@ def solve_hand_spacetime_alm(
             if shoulders_30 is not None else None)
     el60 = (np.column_stack([np.interp(times_60, times_30, elbows_30[:, c]) for c in range(3)])
             if elbows_30 is not None else None)
+    oel60 = (np.column_stack([np.interp(times_60, times_30, other_elbows_30[:, c]) for c in range(3)])
+             if other_elbows_30 is not None else None)
     W60, Q60, ce60 = solve_hand_coupled_26dof_60hz(
         rig, solver, geom, hand, W60, Q60, sched60, kd128_60, times_60,
         w_lb6, w_ub6, lap_pose6=lap_pose6, lap_f=lap_f,
         shoulders_60=sh60, elbows_60=el60,
         other_W60=other_W60, other_joints60=other_joints60, other_rad=other_rad,
+        other_elbows_60=oel60,
         n_iters=coupled_iters,
     )
     W30 = np.column_stack([np.interp(times_30, times_60, W60[:, c]) for c in range(6)])
