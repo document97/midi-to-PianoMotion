@@ -81,22 +81,14 @@ blender -b your_scene.blend --python-exit-code 1 `
 
 ---
 
-## 测试与表现快照
+## 测试与验收
 
-单元测试位于 [`../../tests/`](../../tests/)（[`test_biomechanics.py`](../../tests/test_biomechanics.py)、[`test_kernels_and_pool.py`](../../tests/test_kernels_and_pool.py)、[`test_musical_intent.py`](../../tests/test_musical_intent.py)、[`test_parity_solvers.py`](../../tests/test_parity_solvers.py)、[`test_v1_and_imports.py`](../../tests/test_v1_and_imports.py)、[`test_audit_regressions.py`](../../tests/test_audit_regressions.py)，共 **78 项**）：
+单元测试位于 [`../../tests/`](../../tests/)（[`test_biomechanics.py`](../../tests/test_biomechanics.py)、[`test_kernels_and_pool.py`](../../tests/test_kernels_and_pool.py)、[`test_musical_intent.py`](../../tests/test_musical_intent.py)、[`test_parity_solvers.py`](../../tests/test_parity_solvers.py)、[`test_v1_and_imports.py`](../../tests/test_v1_and_imports.py)、[`test_audit_regressions.py`](../../tests/test_audit_regressions.py)、[`test_ue56_export.py`](../../tests/test_ue56_export.py)，共 **78 项**）：
 
 ```powershell
 $env:PIANOMOTION_TEST_RIG = "<绝对路径>/rig.json"
 python -m pytest tests -v
 ```
 
-基于 Ryzen 7 8845H（8C/16T）在小手测试模型（`1.05/1.12`）实测：
-
-| 指标 | 高密度快曲（244 s / 2,987 音） | 宽和弦抒情曲（330 s / 2,245 音） |
-|---|---|---|
-| 全程求解耗时（含规划 / `coupled26`） | **151.6 s**（含重算 `pair_table` 21 s）/ **42.1 s** | **99.1 s** / **24.3 s** |
-| 触键误差 p50 / p95 (mm) | L **0.07 / 7.91** · R **0.17 / 10.47** | L **0.00 / 7.44** · R **0.01 / 2.54** |
-| 穿键 >3 mm / `overlap` / `lap` / `forearms` | L **1283** · R **679** / **0 · 0 · 0** | L **1489** · R **359** / **0 · 0 · 0** |
-| 演奏态手腕高度 `z p50` / 俯仰 `pit p50` | L **+32.0 mm / 14.9°** · R **+30.2 mm / 14.1°** | L **+35.7 mm / 13.1°** · R **+35.7 mm / 13.1°** |
-| 拇食指（1–2）最小 / p05 指腹间距 | L **12.6 / 23.3 mm** · R **15.4 / 26.6 mm** | L **7.1 / 25.7 mm** · R **11.1 / 26.1 mm** |
-| Blender `native_check`（`blend_audit` 0 问题） | **0.00158 mm**（125 帧） | **0.00146 mm**（168 帧） |
+- **全量回归**：设置 `PIANOMOTION_TEST_RIG` 后 78 项单测全部运行（含 26-DOF 解析梯度 vs 中心有限差分、单音/和弦解耦、C2 手肘角速度护栏带状 FD、超跨滚奏转枢、五维质检回归与无 `numba` 导入检查）。
+- **端到端验收**：配合 [`../../checks/motion_quality_audit.py`](../../checks/motion_quality_audit.py)（五维物理与姿态质检）及 [`../../checks/blend_audit.py`](../../checks/blend_audit.py)（Blender 内 `native_check` 与琴键/踏板核对）完成发布前闭环；8 核 16 线程 CPU 下约 240 s / 3,000 音高密度曲目全程约 1.5–2.5 分钟。
